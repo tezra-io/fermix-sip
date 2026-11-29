@@ -137,8 +137,8 @@ func ValidateEvent(ev Event) error {
 			return frameErr("hello names another protocol_version or no helper_version")
 		}
 	case Trying:
-		if ev.CallID == "" || len(ev.CallID) > MaxCallID {
-			return frameErr("trying's call_id is not 1 to 255 bytes")
+		if !isCallID(ev.CallID) {
+			return frameErr("trying's call_id is not 1 to 255 bytes of printable ASCII with no space")
 		}
 	case Heard:
 		if len(ev.PCMU) != FrameBytes {
@@ -193,7 +193,7 @@ func validateFailed(f Failed) error {
 		if f.Status == nil {
 			return frameErr("failed rejected with no status")
 		}
-	case ReasonUnreachable, ReasonSRTPNotAgreed, ReasonMediaNotAgreed:
+	case ReasonUnreachable, ReasonNoAnswerFromCarrier, ReasonSRTPNotAgreed, ReasonMediaNotAgreed, ReasonConnectionLost:
 		if f.Status != nil {
 			return frameErr("failed %s with a status", f.Reason)
 		}
@@ -225,4 +225,18 @@ func validateEnded(e Ended) error {
 		return frameErr("ended's duration_ms is negative")
 	}
 	return nil
+}
+
+// isCallID reports whether s is 1 to MaxCallID bytes of printable ASCII
+// with no space, as trying's call_id must be.
+func isCallID(s string) bool {
+	if len(s) < 1 || len(s) > MaxCallID {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

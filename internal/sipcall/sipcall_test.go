@@ -299,3 +299,25 @@ func TestUnusualUsernamesAreEscapedAndQuoted(t *testing.T) {
 		t.Fatal("a line break in the header")
 	}
 }
+
+// trying's call_id is the Call-ID: 1 to 255 bytes of printable ASCII with
+// no space, which the engine refuses otherwise. Every call's is.
+func TestCallIDIsPrintableASCIIWithNoSpace(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 1000; i++ {
+		l := testLeg()
+		id := l.callID
+		if len(id) < 1 || len(id) > 255 || seen[id] {
+			t.Fatalf("call id %q: %d bytes, repeated %v", id, len(id), seen[id])
+		}
+		seen[id] = true
+		for j := 0; j < len(id); j++ {
+			if id[j] < 0x21 || id[j] > 0x7e {
+				t.Fatalf("call id %q has byte %#x", id, id[j])
+			}
+		}
+		if inv, _ := l.invite(nil, nil); inv.CallID().Value() != id {
+			t.Fatalf("the INVITE's Call-ID %q is not %q", inv.CallID().Value(), id)
+		}
+	}
+}

@@ -214,6 +214,13 @@ func TestEventValidation(t *testing.T) {
 	bad := []Event{
 		Hello{ProtocolVersion: 2, HelperVersion: "x"},
 		Trying{CallID: strings.Repeat("c", 256)},
+		Trying{CallID: ""},
+		Trying{CallID: "a b"},
+		Trying{CallID: "caf\u00e9"},
+		Trying{CallID: "id\x01"},
+		Trying{CallID: "id\x7f"},
+		Failed{Sent: true, Status: status(408), Reason: ReasonNoAnswerFromCarrier},
+		Failed{Sent: true, Status: status(500), Reason: ReasonConnectionLost},
 		Heard{PCMU: make([]byte, 10)},
 		KeyFailed{ID: "k", Reason: "busy"},
 		Failed{Sent: true, Status: status(200), Reason: ReasonRejected},
@@ -242,6 +249,10 @@ func TestEventValidation(t *testing.T) {
 		Failed{Sent: true, Reason: ReasonSRTPNotAgreed},
 		Failed{Sent: true, Status: status(407), Reason: ReasonUnauthorized},
 		Failed{Sent: false, Reason: ReasonUnreachable, Detail: ""},
+		Failed{Sent: true, Reason: ReasonNoAnswerFromCarrier},
+		Failed{Sent: true, Reason: ReasonConnectionLost},
+		Trying{CallID: strings.Repeat("~", 255)},
+		Trying{CallID: "3c1f0a4e7b2d4c1e9a5f6b7c8d9e0f1a@!#$"},
 		Error{Code: CodeInternal},
 	}
 	for _, ev := range good {

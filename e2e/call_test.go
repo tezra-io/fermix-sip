@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,9 @@ func TestACompletedCallCarriesAudioBothWays(t *testing.T) {
 	h := spawn(t)
 	h.send(dialFor(c))
 	trying := h.mustEvent(setupBound, "trying").(protocol.Trying)
+	if !regexp.MustCompile(`^[!-~]{1,255}$`).MatchString(trying.CallID) {
+		t.Fatalf("call_id %q is not 1 to 255 bytes of printable ASCII with no space", trying.CallID)
+	}
 	h.mustEvent(setupBound, "ringing")
 	h.mustEvent(setupBound, "answered")
 	playOnePerHeard(h, toCarrier)

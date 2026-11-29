@@ -62,9 +62,8 @@ out of `PROTOCOL.md`; and this build's `hello` is `hello.json` but for
 `PROTOCOL_SOURCE` fails CI unless `protocol/` is byte for byte the export at
 the commit `PROTOCOL_SOURCE` names.
 
-Where the contract is silent, ambiguous, or needs more than it says, the
-behaviour chosen is recorded in [`DEVIATIONS.md`](DEVIATIONS.md) with
-proposed contract wording.
+The helper deviates from the contract nowhere. The choices it makes where the
+contract is silent are recorded in [`DEVIATIONS.md`](DEVIATIONS.md).
 
 ## Build and test
 
@@ -85,11 +84,11 @@ test runs it through `/usr/bin/env -i` and dials `localhost` by name.
 
 | Suite | What it pins |
 |---|---|
-| `internal/protocol` | the vendored contract byte for byte; every malformed frame (not JSON, not an object, unknown op, unknown, missing or duplicate field, wrong type, over-long and truncated lines, invalid UTF-8); every value range, the credentials rule included; the `failed` rules; errors never quote a value; the redactor: every secret in every spelling (either hex case, over- and under-escaped, `+` for a space, quoted-pairs, across the 512-byte cut), 6,000 random values in random spellings, and a fuzz target (`go test -fuzz=FuzzRedactor ./internal/protocol`) |
+| `internal/protocol` | the vendored contract byte for byte; every malformed frame (not JSON, not an object, unknown op, unknown, missing or duplicate field, wrong type, over-long and truncated lines, invalid UTF-8); every value range, the credentials rule included; the `failed` rules; `trying`'s `call_id` as 1 to 255 bytes of printable ASCII with no space; errors never quote a value; the redactor: every secret in every spelling (either hex case, over- and under-escaped, `+` for a space, quoted-pairs, across the 512-byte cut), 6,000 random values in random spellings, and a fuzz target (`go test -fuzz=FuzzRedactor ./internal/protocol`) |
 | `internal/session` | every op in every state (out of order is `bad_request`); end of stdin before `dial` (exit 0, no event); the error path (hang up within 1.5 s, exit within 2 s); every key's one outcome before the final event; stdout failing or stalling; `max_call_ms`; a panic is `error internal` |
 | `internal/audio` | the play queue (100 frames, the oldest makes way, one log); the clock scheduled by absolute time; RFC 4733 key packets; `no_media` once after 5 s; `key_failed` for every key not sent |
 | `internal/stun` | one Binding request, retransmitted within the 3 s; strangers and other transactions ignored; malformed answers refused |
-| `internal/sipcall` | the SDP answer held to encrypted PCMU, each refusal's reason; the key-line rewrite (lifetime dropped, MKI refused); INVITE, ACK, CANCEL and BYE headers; the route set; the digest answer; an unusual username escaped and quoted |
+| `internal/sipcall` | the SDP answer held to encrypted PCMU, each refusal's reason; every generated Call-ID printable ASCII with no space; the key-line rewrite (lifetime dropped, MKI refused); INVITE, ACK, CANCEL and BYE headers; the route set; the digest answer; an unusual username escaped and quoted |
 | `e2e` | the binary over real pipes against the stand-in, which refuses a first INVITE that does not name the connection: a call with audio both ways in order, keys on a non-default payload type, `clear`, CANCEL while ringing and while trying, an answer crossing its CANCEL, hang-up with no provisional answer (within 5 s), remote hang-up, every `failed` reason, `no_media`, `max_call_ms` ringing and answered, end of stdin ringing and answered, SIGTERM, a lost connection, an ignored BYE, a session refresh, corrupted SRTP packets, a wrong `roots_pem`, the system trust store, STUN, every credential the rule allows (a 256-byte username of quotes, spaces, `@`, `%`, control and non-ASCII characters, a 4,096-byte password), a carrier quoting the username and the numbers, in its own escaping too, end of stdin and signals before `dial` (exit 0, no event), `--version`, other arguments, bad frames; and that no credential or number reaches stdout or stderr |
 
 ### The engine's end-to-end test
