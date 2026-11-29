@@ -1,0 +1,452 @@
+name: release
+# Tag `vX.Y.Z` on main and push it. This builds `fermix-sip` for four targets,
+# Developer-ID-signs and notarizes both macOS binaries, writes a `.sha256`
+# beside every artifact, cosign-signs every artifact (keyless, Sigstore OIDC),
+# and publishes the GitHub release only after the owner approves the `release`
+# environment.
+#
+# Artifacts per target: the bare binary `fermix-sip-<asset>` (what the engine's
+# release build pins and bundles) and `fermix-sip-<version>-<asset>.tar.gz`
+# (binary, LICENSE, README, THIRD-PARTY-NOTICES.txt). Once for all targets:
+# `fermix-sip-THIRD-PARTY-NOTICES.txt`, which the engine bundles beside the
+# binary. Each has a `.sha256`, `.sig` and `.pem`, and there is one
+# `SHA256SUMS`. The release refuses a missing or stale notices file, and a
+# protocol/ that is not yet the engine's export.
+#
+# The Linux binaries are fully static (CGO_ENABLED=0: no PT_INTERP) and each
+# macOS binary is thin for its one architecture, as the engine's release
+# tooling requires.
+#
+# macOS signing is mandatory: the build fails if any of these secrets is
+# missing, never publishing an unsigned binary:
+#   MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD MACOS_KEYCHAIN_PASSWORD
+#   MACOS_DEVELOPER_ID APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD
+# They are secrets of the `release-signing` environment, never repository or
+# organization secrets: the macOS legs wait for the owner's approval there
+# before any of them is reachable, so a tag whose workflow file was changed to
+# print them gets nothing without that approval. The Linux legs run in the
+# unprotected `release-build` environment and need no approval.
+#
+# Never re-run a published tag's release: a rebuilt binary does not hash the
+# same, so every engine that pins the tag would refuse it. Cut a new version.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and sign (dry run; nothing is published)
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.1"
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  preflight:
+    name: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - name: The tag names the helper's version and the changelog has it
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::$TAG is not a vX.Y.Z tag"
+            exit 1
+          }
+          version="$(sed -n 's/^const Helper = "\(.*\)"$/\1/p' internal/version/version.go)"
+          [ "$TAG" = "v${version}" ] || {
+            echo "::error::Tag $TAG does not match internal/version's Helper $version"
+            exit 1
+          }
+          grep -q "^## \[${version}\] - [0-9]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no dated entry for ${version}"
+            exit 1
+          }
+
+      # A release speaks the engine's protocol, so protocol/ must be its
+      # export, named by commit.
+      - name: protocol/ is the engine's export
+        run: |
+          set -euo pipefail
+          source="$(cat PROTOCOL_SOURCE)"
+          [[ "$source" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::PROTOCOL_SOURCE is ${source}, not a fermix commit: re-vendor protocol/ from the engine's export before releasing."
+            exit 1
+          }
+
+      # notices/main.go reads GO_VERSION from ci.yml, and the release builds
+      # with this one: notices for another Go would name the wrong standard
+      # library.
+      - name: ci.yml pins the Go this release builds with
+        run: |
+          set -euo pipefail
+          ci="$(sed -n 's/^  GO_VERSION: "\(.*\)"$/\1/p' .github/workflows/ci.yml)"
+          [ "$ci" = "$GO_VERSION" ] || {
+            echo "::error::ci.yml pins GO_VERSION to ${ci:-nothing} and release.yml to ${GO_VERSION}; make them one."
+            exit 1
+          }
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Refuse a missing or stale THIRD-PARTY-NOTICES.txt
+        run: |
+          set -euo pipefail
+          go run ./notices
+          if [ -n "$(git status --porcelain -- THIRD-PARTY-NOTICES.txt)" ]; then
+            git diff --stat -- THIRD-PARTY-NOTICES.txt
+            echo "::error::THIRD-PARTY-NOTICES.txt is missing or stale; regenerate it on main and cut a new version."
+            exit 1
+          fi
+
+      # The engine's pin script takes non-empty UTF-8 text, as for each bare
+      # binary. The sign job writes its `.sha256`; the hash printed here is
+      # for the log.
+      - name: Package the notices
+        run: |
+          set -euo pipefail
+          [ -s THIRD-PARTY-NOTICES.txt ] || { echo "::error::THIRD-PARTY-NOTICES.txt is empty"; exit 1; }
+          iconv -f UTF-8 -t UTF-8 THIRD-PARTY-NOTICES.txt > /dev/null || {
+            echo "::error::THIRD-PARTY-NOTICES.txt is not UTF-8"
+            exit 1
+          }
+          mkdir dist
+          cp THIRD-PARTY-NOTICES.txt dist/fermix-sip-THIRD-PARTY-NOTICES.txt
+          (cd dist && sha256sum fermix-sip-THIRD-PARTY-NOTICES.txt)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-notices
+          path: dist/*
+          if-no-files-found: error
+
+  build:
+    name: ${{ matrix.asset }}
+    needs: preflight
+    runs-on: ${{ matrix.runner }}
+    environment: ${{ startsWith(matrix.runner, 'macos') && 'release-signing' || 'release-build' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            runner: macos-15
+            asset: macos-aarch64
+          # Cross-compiled on the arm64 runner: GitHub's Intel macOS runners
+          # are being retired, and Go needs no Intel host to build for one.
+          - goos: darwin
+            goarch: amd64
+            runner: macos-15
+            asset: macos-x86_64
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-24.04-arm
+            asset: linux-aarch64
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-24.04
+            asset: linux-x86_64
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: "0"
+      ASSET: ${{ matrix.asset }}
+      BIN: bin/fermix-sip
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          go version
+          go build -trimpath -ldflags "-s -w" -o "$BIN" ./cmd/fermix-sip
+
+      - name: Verify the binary
+        run: |
+          set -euo pipefail
+          file "$BIN"
+          version="$(sed -n 's/^const Helper = "\(.*\)"$/\1/p' internal/version/version.go)"
+          case "$GOOS/$GOARCH" in
+            darwin/amd64)
+              # Built on arm64; check the slice rather than run it.
+              [ "$(lipo -archs "$BIN")" = "x86_64" ] ;;
+            darwin/arm64)
+              [ "$(lipo -archs "$BIN")" = "arm64" ]
+              [ "$("$BIN" --version)" = "fermix-sip ${version}" ] ;;
+            linux/*)
+              file "$BIN" | grep -q "statically linked"
+              if readelf -l "$BIN" | grep -q INTERP; then
+                echo "::error::the Linux binary has a PT_INTERP"
+                exit 1
+              fi
+              [ "$("$BIN" --version)" = "fermix-sip ${version}" ] ;;
+          esac
+
+      - name: Validate signing secrets (macOS)
+        if: startsWith(matrix.runner, 'macos')
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          MACOS_DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for v in MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD MACOS_KEYCHAIN_PASSWORD \
+                   MACOS_DEVELOPER_ID APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing signing secrets::macOS signing is mandatory but these secrets are unset:$missing"
+            exit 1
+          fi
+
+      - name: Import the Developer ID certificate (macOS)
+        if: startsWith(matrix.runner, 'macos')
+        env:
+          CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+          security list-keychain -d user -s "$keychain" login.keychain-db
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Sign and notarize (macOS)
+        if: startsWith(matrix.runner, 'macos')
+        env:
+          DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          codesign --force --timestamp --options runtime --sign "$DEVELOPER_ID" "$BIN"
+          codesign --verify --strict --verbose=2 "$BIN"
+          ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/notarize.zip"
+          result="$(xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" \
+            --wait --timeout 30m --output-format json)"
+          rm -f "$RUNNER_TEMP/notarize.zip"
+          status="$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')"
+          id="$(printf '%s' "$result" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')"
+          if [ "$status" != "Accepted" ]; then
+            echo "::error title=Notarization failed::status=$status (submission $id)"
+            xcrun notarytool log "$id" \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+            exit 1
+          fi
+          # A bare executable cannot be stapled; Gatekeeper checks the notary
+          # service online, and the Mac app re-signs it inside its own bundle.
+
+      # The sign job hashes what it takes from here; the hashes printed here
+      # are for the log.
+      - name: Package
+        id: package
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^const Helper = "\(.*\)"$/\1/p' internal/version/version.go)"
+          name="fermix-sip-${version}-${ASSET}"
+          bare="fermix-sip-${ASSET}"
+          mkdir -p "dist/${name}"
+          cp "$BIN" "dist/${name}/fermix-sip"
+          cp LICENSE README.md THIRD-PARTY-NOTICES.txt "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          rm -rf "dist/${name}"
+          cp "$BIN" "dist/${bare}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            hash() { sha256sum "$1"; }
+          else
+            hash() { shasum -a 256 "$1"; }
+          fi
+          (cd dist && hash "${name}.tar.gz" && hash "${bare}")
+          echo "artifact=${ASSET}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-${{ steps.package.outputs.artifact }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Take exactly the files each producer is expected to make, hash them here,
+  # sign every one with cosign and verify each signature against this
+  # workflow's identity. Runs for dry runs too, so signing is never first
+  # exercised on a real release.
+  stage:
+    name: sign
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      # The build matrix's assets: a leg missing here leaves files behind and
+      # one missing there leaves a file untaken, and either fails the job.
+      ASSETS: macos-aarch64 macos-x86_64 linux-aarch64 linux-x86_64
+    steps:
+      # Each producer's artifact lands in its own directory. Never merged: in
+      # a merged download the last file of a name wins, so one producer could
+      # replace another's binary, or add a file of its own to the release.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: build-*
+          path: incoming
+
+      - name: Take exactly the expected files from each producer
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir dist
+          take() {
+            local from="incoming/$1/$2"
+            if [ ! -f "$from" ] || [ -L "$from" ]; then
+              echo "::error::$1 did not produce $2"
+              exit 1
+            fi
+            mv "$from" "dist/$2"
+          }
+          take build-notices fermix-sip-THIRD-PARTY-NOTICES.txt
+          for asset in $ASSETS; do
+            take "build-${asset}" "fermix-sip-${asset}"
+            take "build-${asset}" "fermix-sip-${version}-${asset}.tar.gz"
+          done
+          extra="$(find incoming -mindepth 1 ! -type d)"
+          if [ -n "$extra" ]; then
+            echo "::error::A producer uploaded files the release does not carry:"
+            printf '%s\n' "$extra"
+            exit 1
+          fi
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+
+      - name: Hash, sign, verify and sum
+        env:
+          CERTIFICATE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          cd dist
+          # Exactly what the previous step took, before anything is added.
+          artifacts=(*)
+          for artifact in "${artifacts[@]}"; do
+            sha256sum "$artifact" > "${artifact}.sha256"
+            cosign sign-blob --yes \
+              --output-signature "${artifact}.sig" \
+              --output-certificate "${artifact}.pem" \
+              "$artifact"
+            cosign verify-blob \
+              --certificate "${artifact}.pem" \
+              --signature "${artifact}.sig" \
+              --certificate-identity "$CERTIFICATE_IDENTITY" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$artifact"
+          done
+          cat ./*.sha256 | sort -k2 > SHA256SUMS
+          echo "--- SHA256SUMS ---"
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-release
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: stage
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The required reviewer of the `release` environment decides whether this
+    # signed build becomes a release; nothing is published before that.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: signed-release
+          path: dist
+
+      - name: Compose the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          {
+            echo "The Fermix daemon's SIP phone helper, built on diago v0.42.2 and sipgo v1.7.4."
+            echo
+            echo "Wire \`protocol_version\` 1. See CHANGELOG.md for details."
+            echo
+            echo "## Pinning this release in the engine"
+            echo
+            echo "The engine's release build bundles the bare \`fermix-sip-<target>\`"
+            echo "binaries and, beside them, \`fermix-sip-THIRD-PARTY-NOTICES.txt\`: the"
+            echo "licences of everything compiled into them, one file for all four targets"
+            echo "(each tarball carries the same file as \`THIRD-PARTY-NOTICES.txt\`). Pin"
+            echo "this tag, the sha256 of each binary and of the notices from \`SHA256SUMS\`"
+            echo "below (not the tarballs'), and the signing identity:"
+            echo
+            echo '```'
+            echo "https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${TAG}"
+            echo '```'
+            echo
+            echo "Land the pins in the fermix repository as a normal PR; never hand-write a checksum."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A published tag is never rebuilt: its pins live in released engines.
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; cut a new version instead of re-publishing."
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$REPO" --title "$TAG" --notes-file notes.md dist/*

@@ -1,0 +1,229 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # One toolchain for CI and releases, so a gate never passes in one and
+  # fails in the other. notices/main.go reads GO_VERSION from here;
+  # release.yml repeats both pins and refuses to release when they differ.
+  GO_VERSION: "1.26.1"
+  STATICCHECK_VERSION: "2026.2.2"
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  # The whole suite is hermetic: the end-to-end tests run the built binary
+  # against the stand-in carrier on 127.0.0.1 with a throwaway CA.
+  gates:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          go version
+          [ "$(go env GOVERSION)" = "go${GO_VERSION}" ]
+
+      - name: Modules are tidy and verified
+        run: |
+          go mod verify
+          go mod tidy -diff
+
+      - name: Format
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would change: $unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Lint
+        run: |
+          set -euo pipefail
+          go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+          "$(go env GOPATH)/bin/staticcheck" ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Test with the race detector
+        run: go test -race -count=1 ./...
+
+  # protocol/ is the daemon's export, never edited here. A pull request that
+  # changes it, or the fermix commit PROTOCOL_SOURCE names, must leave it byte
+  # for byte the export at that commit, which must be on a fermix branch.
+  # Until the engine exports the protocol, PROTOCOL_SOURCE says "unreleased"
+  # and there is nothing to compare with.
+  protocol:
+    name: protocol export
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BASE_REF: ${{ github.base_ref }}
+      # The engine's export of this protocol. Set it to the directory the
+      # engine exports to when it first does.
+      EXPORT: apps/fermix_core/priv/sip_helper
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Hold a changed protocol/ to the daemon's export
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$BASE_REF"
+          changed="$(git diff --name-only "origin/${BASE_REF}...HEAD" -- protocol PROTOCOL_SOURCE)"
+          if [ -z "$changed" ]; then
+            echo "protocol/ and PROTOCOL_SOURCE are unchanged."
+            exit 0
+          fi
+          source="$(cat PROTOCOL_SOURCE)"
+          if [ "$source" = "unreleased" ]; then
+            echo "::warning::PROTOCOL_SOURCE says unreleased: protocol/ is not yet the engine's export, so it cannot be checked against one."
+            exit 0
+          fi
+          if ! [[ "$source" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::PROTOCOL_SOURCE must hold one full fermix commit id, or unreleased, and nothing else."
+            exit 1
+          fi
+          # Only a change under protocol/ starts this job, so nothing there may
+          # point elsewhere: a link's target could change unchecked.
+          odd="$(find protocol ! -type f ! -type d)"
+          if [ -n "$odd" ]; then
+            echo "::error::protocol/ holds only regular files and directories, not:"
+            printf '%s\n' "$odd"
+            exit 1
+          fi
+          fermix="$RUNNER_TEMP/fermix"
+          git init -q "$fermix"
+          git -C "$fermix" remote add origin https://github.com/tezra-io/fermix.git
+          # GitHub serves a fork's commits by id through its parent, so the
+          # commit must be on a branch of fermix itself. The search reads the
+          # fetched history and never looks the commit up: in a partial clone,
+          # a lookup would fetch a missing commit from the network.
+          git -C "$fermix" fetch -q --filter=tree:0 origin '+refs/heads/*:refs/remotes/origin/*'
+          commits="$(git -C "$fermix" rev-list --remotes=origin)"
+          if ! grep -qx "$source" <<< "$commits"; then
+            echo "::error::fermix ${source} is on no branch of tezra-io/fermix."
+            exit 1
+          fi
+          git -C "$fermix" sparse-checkout set --cone "$EXPORT"
+          git -C "$fermix" checkout -q "$source"
+          # PIN.json is the engine's pin of this helper, not part of the wire.
+          rm -f "$fermix/$EXPORT/PIN.json"
+          if ! diff -r "$fermix/$EXPORT" protocol; then
+            echo "::error::protocol/ is not the daemon's export at fermix ${source}. Re-vendor it from there; never edit it here."
+            exit 1
+          fi
+          echo "protocol/ is the daemon's export at fermix ${source}."
+
+  # THIRD-PARTY-NOTICES.txt ships in every release. A change to go.mod, the
+  # toolchain or notices/ must regenerate it in the same change.
+  notices:
+    name: third-party notices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Refuse a stale THIRD-PARTY-NOTICES.txt
+        run: |
+          set -euo pipefail
+          go run ./notices
+          if [ -n "$(git status --porcelain -- THIRD-PARTY-NOTICES.txt)" ]; then
+            git diff --stat -- THIRD-PARTY-NOTICES.txt
+            echo "::error::THIRD-PARTY-NOTICES.txt is missing or stale."
+            echo "Run go run ./notices and commit the result in this change."
+            exit 1
+          fi
+
+  # The release targets that are cross-built, compiled on every change so a
+  # release is never their first build, and held to what the engine's release
+  # tooling accepts: macOS thin for its one architecture, Linux fully static
+  # (no PT_INTERP).
+  cross:
+    name: ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: amd64
+            runner: macos-15
+          - goos: linux
+            goarch: arm64
+            runner: ubuntu-24.04
+          - goos: linux
+            goarch: amd64
+            runner: ubuntu-24.04
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Build
+        run: go build -trimpath -ldflags "-s -w" -o fermix-sip ./cmd/fermix-sip
+
+      - name: Check the binary
+        run: |
+          set -euo pipefail
+          file fermix-sip
+          case "$GOOS/$GOARCH" in
+            darwin/amd64)
+              [ "$(lipo -archs fermix-sip)" = "x86_64" ] ;;
+            linux/*)
+              file fermix-sip | grep -q "statically linked"
+              if readelf -l fermix-sip | grep -q INTERP; then
+                echo "::error::the Linux binary has a PT_INTERP"
+                exit 1
+              fi
+              [ "$GOARCH" != "amd64" ] || [ "$(./fermix-sip --version)" = "fermix-sip $(sed -n 's/^const Helper = "\(.*\)"$/\1/p' internal/version/version.go)" ] ;;
+          esac
