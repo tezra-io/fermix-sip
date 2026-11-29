@@ -311,6 +311,13 @@ func (l *callLeg) onInvite(req *sip.Request) {
 	if !l.script.NoTrying {
 		l.write(sip.NewResponseFromRequest(req, 100, "Trying", nil))
 	}
+	// A carrier that cannot tell the connection from the first INVITE may
+	// route it as another's (Telnyx's "identify your connection").
+	if inv.ContactUser != l.script.Username {
+		l.rec.event("the INVITE does not name the connection in its Contact")
+		l.write(sip.NewResponseFromRequest(req, 403, "Connection Not Identified", nil))
+		return
+	}
 	if authz == nil || l.script.ChallengeAgain || !l.checkDigest(req, authz.Value()) {
 		if authz != nil {
 			l.rec.update(func(r *Record) { r.AuthRefused++ })
@@ -442,6 +449,9 @@ func (l *callLeg) answerCall(req *sip.Request) {
 		return
 	}
 	o, err := parseOffer(string(req.Body()))
+	if err == nil {
+		err = o.acceptable()
+	}
 	if err != nil {
 		l.rec.event("bad offer: " + err.Error())
 		l.respond(req, 488, "Not Acceptable Here", nil)

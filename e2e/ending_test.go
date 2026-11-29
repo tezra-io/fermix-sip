@@ -166,10 +166,9 @@ func TestIgnoredByeIsUnacknowledgedWithinFiveSeconds(t *testing.T) {
 func TestNoMediaAfterFiveSecondsAndTheCallStaysUp(t *testing.T) {
 	t.Parallel()
 	_, h := answeredCall(t, standin.Script{NoMedia: true})
-	start := time.Now()
 	h.mustEvent(5*time.Second+setupBound, "no_media")
-	if elapsed := time.Since(start); elapsed < 5*time.Second-500*time.Millisecond {
-		t.Fatalf("no_media after %v", elapsed)
+	if elapsed := h.at("no_media").Sub(h.at("answered")); elapsed < 5*time.Second-500*time.Millisecond || elapsed > 5*time.Second+slack {
+		t.Fatalf("no_media %v after answered", elapsed)
 	}
 	// Still up: audio events go on.
 	n := h.count("audio")
@@ -189,15 +188,18 @@ func TestMaxCallMsEndsAnAnsweredCallByLimit(t *testing.T) {
 	d := dialFor(c)
 	d.MaxCallMs = 1500
 	h := spawn(t)
+	sent := time.Now() // surely before the helper's timer starts
 	h.send(d)
 	h.mustEvent(setupBound, "trying")
-	start := time.Now()
 	e := ended(t, h.final(setupBound))
 	if e.By != "limit" || !e.Acknowledged {
 		t.Fatalf("ended %+v", e)
 	}
-	if elapsed := time.Since(start); elapsed < 1500*time.Millisecond-200*time.Millisecond || elapsed > 1500*time.Millisecond+slack {
-		t.Fatalf("limit after %v", elapsed)
+	if lower := h.at("ended").Sub(sent); lower < 1500*time.Millisecond {
+		t.Fatalf("ended %v after the dial was sent", lower)
+	}
+	if upper := h.at("ended").Sub(h.at("trying")); upper > 1500*time.Millisecond+slack {
+		t.Fatalf("ended %v after trying", upper)
 	}
 	if c.Snapshot().Byes != 1 {
 		t.Fatal("no BYE")

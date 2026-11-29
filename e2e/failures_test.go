@@ -253,3 +253,20 @@ func TestStunAddressIsAdvertised(t *testing.T) {
 	h.send(protocol.Hangup{})
 	h.final(setupBound)
 }
+
+// The stand-in refuses a first INVITE that does not name the connection,
+// as a carrier that cannot route it would; the helper's always does, so a
+// wrong username in dial is what makes it differ.
+func TestFirstInviteMustNameTheConnection(t *testing.T) {
+	t.Parallel()
+	c := startCarrier(t, standin.Script{Username: "another-connection", Answer: true})
+	h := spawn(t)
+	h.send(dialFor(c))
+	f := failed(t, h.final(setupBound))
+	if f.Reason != "rejected" || f.Status == nil || *f.Status != 403 {
+		t.Fatalf("failed %+v", f)
+	}
+	if rec := c.Snapshot(); len(rec.Invites) != 1 || rec.Invites[0].ContactUser != username {
+		t.Fatalf("invites %+v", rec.Invites)
+	}
+}

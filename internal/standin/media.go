@@ -76,6 +76,33 @@ func parseOffer(sdp string) (offer, error) {
 	return o, nil
 }
 
+// acceptable holds the offer to what the stand-in negotiates: RTP/SAVP with
+// an AES_CM_128_HMAC_SHA1_80 key, PCMU, telephone-event, 20 ms packets.
+func (o offer) acceptable() error {
+	switch {
+	case o.proto != "RTP/SAVP":
+		return fmt.Errorf("profile %s", o.proto)
+	case o.key == "":
+		return errors.New("no AES_CM_128_HMAC_SHA1_80 key")
+	case !contains(o.formats, "0"):
+		return errors.New("no PCMU")
+	case o.eventPT < 0 || !contains(o.formats, strconv.Itoa(o.eventPT)):
+		return errors.New("no telephone-event")
+	case o.ptime != "20":
+		return fmt.Errorf("ptime %q", o.ptime)
+	}
+	return nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
 func srtpContext(inline string) (*srtp.Context, error) {
 	keySalt, err := base64.StdEncoding.DecodeString(inline)
 	if err != nil || len(keySalt) != 30 {

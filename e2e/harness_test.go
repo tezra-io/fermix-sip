@@ -71,6 +71,7 @@ type helper struct {
 	mu      sync.Mutex
 	lines   []string
 	events  []protocol.Event
+	times   []time.Time // when each event was read
 	changed chan struct{}
 	closed  bool
 
@@ -160,6 +161,7 @@ func (h *helper) read(stdout io.Reader, done chan struct{}) {
 		}
 		h.mu.Lock()
 		h.lines = append(h.lines, line)
+		h.times = append(h.times, time.Now())
 		if err != nil {
 			h.events = append(h.events, protocol.Log{Level: "invalid", Message: line + ": " + err.Error()})
 		} else {
@@ -232,6 +234,19 @@ func (h *helper) mustEvent(timeout time.Duration, name string) protocol.Event {
 		h.t.Fatalf("no %s within %v; events: %s", name, timeout, h.summary())
 	}
 	return ev
+}
+
+// at is when the first event named name was read.
+func (h *helper) at(name string) time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, ev := range h.events {
+		if protocol.EventName(ev) == name {
+			return h.times[i]
+		}
+	}
+	h.t.Fatalf("no %s", name)
+	return time.Time{}
 }
 
 func (h *helper) count(name string) int {
