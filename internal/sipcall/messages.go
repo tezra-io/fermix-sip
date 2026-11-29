@@ -69,10 +69,77 @@ func newLeg(host string, port int, destination, caller, username string, local n
 	contactParams := sip.NewParams()
 	contactParams.Add("transport", "tls")
 	l.contact = sip.ContactHeader{
-		Address: sip.Uri{Scheme: "sip", User: username, Host: local.Addr().String(), Port: int(local.Port()), UriParams: contactParams, Headers: sip.NewParams()},
+		Address: sip.Uri{Scheme: "sip", User: escapeUser(username), Host: local.Addr().String(), Port: int(local.Port()), UriParams: contactParams, Headers: sip.NewParams()},
 		Params:  sip.NewParams(),
 	}
 	return l
+}
+
+// userUnescaped is what a SIP URI's user part carries as it is (RFC 3261
+// 25.1: unreserved and user-unreserved, less ";", "?" and "/", which some
+// parsers split on).
+const userUnescaped = "-_.!~*'()&=+$,"
+
+// escapeUser writes a username as a SIP URI's user part: letters, digits
+// and userUnescaped as they are, every other byte as %HH.
+func escapeUser(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || strings.IndexByte(userUnescaped, c) >= 0 {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
+}
+
+// quoteString writes s as a SIP quoted-string (RFC 3261 25.1): '"', '\' and
+// control characters as quoted-pairs, everything else, UTF-8 included, as it
+// is. The credentials rule leaves no CR or LF, which no quoted-pair carries.
+func quoteString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' || c == '\\' || c < 0x20 || c == 0x7f {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// credentialsValue is the Authorization value for cred, in the order the
+// digest library uses, quoted as SIP quotes (the library quotes the Go way,
+// which writes a tab or a control character as an escape SIP reads as other
+// letters).
+func credentialsValue(cred *digest.Credentials) string {
+	parts := []string{
+		"username=" + quoteString(cred.Username),
+		"realm=" + quoteString(cred.Realm),
+		"nonce=" + quoteString(cred.Nonce),
+		"uri=" + quoteString(cred.URI),
+	}
+	if cred.Algorithm != "" {
+		parts = append(parts, "algorithm="+cred.Algorithm)
+	}
+	if cred.QOP != "" {
+		parts = append(parts, "cnonce="+quoteString(cred.Cnonce))
+	}
+	if cred.Opaque != "" {
+		parts = append(parts, "opaque="+quoteString(cred.Opaque))
+	}
+	if cred.QOP != "" {
+		parts = append(parts, "qop="+cred.QOP, fmt.Sprintf("nc=%08x", cred.Nc))
+	}
+	if cred.Userhash {
+		parts = append(parts, "userhash=true")
+	}
+	parts = append(parts, "response="+quoteString(cred.Response))
+	return "Digest " + strings.Join(parts, ", ")
 }
 
 func (l *leg) via(branch string) *sip.ViaHeader {
@@ -252,7 +319,7 @@ func credentials(invite *sip.Request, res *sip.Response, username, password stri
 	if err != nil {
 		return nil, fmt.Errorf("the carrier's challenge could not be answered")
 	}
-	return sip.NewHeader(header, cred.String()), nil
+	return sip.NewHeader(header, credentialsValue(cred)), nil
 }
 
 // detail is a final response's words for failed: its reason phrase, then

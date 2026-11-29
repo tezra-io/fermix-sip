@@ -336,7 +336,11 @@ func answerSDP(o offer, port int, ourKey string, s Script) string {
 	if eventPT == 0 {
 		eventPT = o.eventPT
 	}
-	formats := "0"
+	audio, rtpmap := "0", "a=rtpmap:0 PCMU/8000"
+	if s.NoPCMU {
+		audio, rtpmap = "8", "a=rtpmap:8 PCMA/8000"
+	}
+	formats := audio
 	if !s.NoTelephoneEvent && eventPT > 0 {
 		formats += " " + strconv.Itoa(eventPT)
 	}
@@ -347,7 +351,7 @@ func answerSDP(o offer, port int, ourKey string, s Script) string {
 		"c=IN IP4 127.0.0.1",
 		"t=0 0",
 		fmt.Sprintf("m=audio %d %s %s", port, proto, formats),
-		"a=rtpmap:0 PCMU/8000",
+		rtpmap,
 	}
 	if !s.NoTelephoneEvent && eventPT > 0 {
 		lines = append(lines, fmt.Sprintf("a=rtpmap:%d telephone-event/8000", eventPT), fmt.Sprintf("a=fmtp:%d 0-16", eventPT))

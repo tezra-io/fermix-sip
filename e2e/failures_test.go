@@ -270,3 +270,76 @@ func TestFirstInviteMustNameTheConnection(t *testing.T) {
 		t.Fatalf("invites %+v", rec.Invites)
 	}
 }
+
+// An answer the helper cannot carry for a reason other than the encryption
+// (here no PCMU) is media_not_agreed, after its ACK and BYE.
+func TestAnswerWithoutPCMUIsMediaNotAgreed(t *testing.T) {
+	t.Parallel()
+	c := startCarrier(t, standin.Script{Answer: true, NoPCMU: true})
+	h := spawn(t)
+	h.send(dialFor(c))
+	f := failed(t, h.final(setupBound+5*time.Second))
+	if !f.Sent || f.Status != nil || f.Reason != "media_not_agreed" || f.Detail != "the carrier's answer offers no PCMU audio" {
+		t.Fatalf("failed %+v", f)
+	}
+	if h.count("answered") != 0 {
+		t.Fatal("answered an answer with no PCMU")
+	}
+	if !c.Wait(setupBound, func(r *standin.Record) bool { return r.Acks2xx == 1 && r.Byes == 1 }) {
+		rec := c.Snapshot()
+		t.Fatalf("acks %d byes %d", rec.Acks2xx, rec.Byes)
+	}
+}
+
+// Any username and password the credentials rule allows reach the carrier
+// as they are: the username escaped in the Contact, both as they are in the
+// digest; neither, nor the escaped form, is ever written.
+func TestEveryCredentialTheRuleAllowsIsCarried(t *testing.T) {
+	t.Parallel()
+	user := "an \"odd\" user\\name\t@sip;x?y/z%é\x01 "
+	user += strings.Repeat("ü", (256-len(user))/2)
+	pass := strings.Repeat("\"\\ \tinvent", 409) + "ééé" // exactly 4,096 bytes
+	if len(user) > 256 || len(pass) != 4096 {
+		t.Fatalf("lengths %d %d", len(user), len(pass))
+	}
+	c := startCarrier(t, standin.Script{Username: user, Password: pass, Answer: true})
+	d := dialFor(c)
+	d.Username, d.Password = user, pass
+	h := spawn(t)
+	h.send(d)
+	h.mustEvent(setupBound, "answered")
+	h.send(protocol.Hangup{})
+	ended(t, h.final(setupBound))
+	rec := c.Snapshot()
+	if !rec.AuthOK || rec.Invites[0].ContactUser != user {
+		t.Fatalf("auth %v, contact user %q", rec.AuthOK, rec.Invites[0].ContactUser)
+	}
+	if strings.Contains(rec.Invites[0].Raw, "<sip:an ") {
+		t.Fatal("the Contact's user part is not escaped")
+	}
+	h.mu.Lock()
+	text := strings.Join(h.lines, "\n") + h.stderr.String()
+	h.mu.Unlock()
+	for _, leak := range []string{"odd", "an%20", "ü", "é"} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("the helper wrote %q", leak)
+		}
+	}
+}
+
+// The carrier's words quoting the username, as it is or as the Contact
+// escaped it, or a number, reach the daemon with those replaced.
+func TestDetailNeverCarriesTheUsernameOrANumber(t *testing.T) {
+	t.Parallel()
+	user := "stand in user"
+	c := startCarrier(t, standin.Script{Username: user, Refuse: 403,
+		RefuseReason: "No route for sip:stand%20in%20user (stand in user) to +12125550100 or 12125550100"})
+	d := dialFor(c)
+	d.Username = user
+	h := spawn(t)
+	h.send(d)
+	f := failed(t, h.final(setupBound))
+	if f.Reason != "rejected" || strings.Contains(f.Detail, "stand") || strings.Contains(f.Detail, "2125550100") || !strings.Contains(f.Detail, "No route for") {
+		t.Fatalf("detail %q", f.Detail)
+	}
+}

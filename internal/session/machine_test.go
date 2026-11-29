@@ -103,7 +103,7 @@ func TestEveryOpInEveryState(t *testing.T) {
 		{"awaiting dial", "clear", fatalBeforeDial},
 		{"awaiting dial", "key", fatalBeforeDial},
 		{"awaiting dial", "hangup", fatalBeforeDial},
-		{"awaiting dial", "eof", []string{"failed", "exit:0"}},
+		{"awaiting dial", "eof", []string{"exit:0"}},
 		{"awaiting dial", "bad", fatalBeforeDial},
 
 		{"dialed", "dial", fatalAfterDial},
@@ -324,6 +324,33 @@ func TestInvalidValuesAreBadRequests(t *testing.T) {
 	}
 	m = state(t, "answered")
 	if got := kinds(m.Op(protocol.Play{PCMU: make([]byte, 10)})); got[0] != "error:bad_request" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+// Every key handed to the call gets one outcome before the final event,
+// even one the call ended before reporting.
+func TestKeysTheCallNeverReportedFailBeforeTheEnd(t *testing.T) {
+	m := state(t, "answered")
+	m.Op(protocol.Key{ID: "k1", Key: "1"})
+	m.Op(protocol.Key{ID: "k2", Key: "2"})
+	m.Op(protocol.Key{ID: "k2", Key: "3"})
+	m.Op(protocol.Key{ID: "k3", Key: "4"})
+	var all []string
+	all = append(all, kinds(m.Call(call.KeySent{ID: "k1"}))...)
+	all = append(all, kinds(m.Call(call.KeyFailed{ID: "k2", Reason: call.KeyCallEnded}))...)
+	all = append(all, kinds(m.Call(call.Ended{By: call.ByRemote, Acknowledged: true}))...)
+	want := []string{"key_sent", "key_failed:call_ended", "key_failed:call_ended", "key_failed:call_ended", "ended", "exit:0"}
+	if !reflect.DeepEqual(all, want) {
+		t.Fatalf("got %v, want %v", all, want)
+	}
+}
+
+// End of stdin, or a signal, before dial: exit 0, no event.
+func TestEndOfInputBeforeDialSendsNothing(t *testing.T) {
+	m := New()
+	m.Hello()
+	if got := kinds(m.EndOfInput()); !reflect.DeepEqual(got, []string{"exit:0"}) {
 		t.Fatalf("got %v", got)
 	}
 }

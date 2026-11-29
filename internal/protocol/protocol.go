@@ -30,6 +30,7 @@ const (
 	ReasonUnauthorized        = "unauthorized"
 	ReasonNoAnswerFromCarrier = "no_answer_from_carrier"
 	ReasonSRTPNotAgreed       = "srtp_not_agreed"
+	ReasonMediaNotAgreed      = "media_not_agreed"
 	ReasonConnectionLost      = "connection_lost"
 
 	ByRemote         = "remote"

@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,7 @@ func Start(p call.Params, events chan<- call.Event) call.Call {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &sipCall{
 		params:  p,
+		escaped: escapeUser(p.Username),
 		events:  events,
 		ctx:     ctx,
 		cancel:  cancel,
@@ -67,10 +69,13 @@ func Start(p call.Params, events chan<- call.Event) call.Call {
 
 type sipCall struct {
 	params call.Params
-	events chan<- call.Event
-	ctx    context.Context
-	cancel context.CancelFunc
-	faults chan string
+	// escaped is the username as the Contact carries it, removed from every
+	// text the call reports as the session removes the username itself.
+	escaped string
+	events  chan<- call.Event
+	ctx     context.Context
+	cancel  context.CancelFunc
+	faults  chan string
 
 	mu             sync.Mutex
 	hangupAsked    bool
@@ -130,7 +135,27 @@ func (c *sipCall) Key(id string, key byte) {
 	}
 }
 
-func (c *sipCall) emit(ev call.Event) { c.events <- ev }
+func (c *sipCall) emit(ev call.Event) { c.events <- c.scrub(ev) }
+
+// scrub removes the escaped username from the texts a carrier can quote.
+func (c *sipCall) scrub(ev call.Event) call.Event {
+	if c.escaped == c.params.Username {
+		return ev
+	}
+	clean := func(s string) string { return strings.ReplaceAll(s, c.escaped, "<redacted>") }
+	switch e := ev.(type) {
+	case call.Failed:
+		e.Detail = clean(e.Detail)
+		return e
+	case call.Log:
+		e.Message = clean(e.Message)
+		return e
+	case call.Internal:
+		e.Message = clean(e.Message)
+		return e
+	}
+	return ev
+}
 
 // run places the call and reports its end. A panic here still closes
 // everything, reports Internal, and ends with a final event.
@@ -524,18 +549,14 @@ func (c *sipCall) on2xx(s *callState, res *sip.Response) call.Event {
 		// The answer crossed the CANCEL: the call is up, so end it.
 		return c.sendBye(s)
 	}
-	info, problem := checkAnswer(res.Body())
-	var answer []byte
-	if problem == "" {
-		answer, problem = cryptoForLibrary(res.Body())
-	}
-	if problem == "" {
-		if err := m.apply(answer); err != nil {
-			problem = "the carrier's answer could not be applied: " + err.Error()
+	info, refused := checkAnswer(res.Body())
+	if refused == nil {
+		if err := m.apply(info.library); err != nil {
+			refused = mediaRefusal("the carrier's answer could not be applied: " + err.Error())
 		}
 	}
-	if problem != "" {
-		s.failAfterBye = &call.Failed{Sent: true, Reason: call.ReasonSRTPNotAgreed, Detail: problem}
+	if refused != nil {
+		s.failAfterBye = &call.Failed{Sent: true, Reason: refused.reason, Detail: refused.detail}
 		s.ending, s.by, s.endedAt = true, call.ByLocal, time.Now()
 		return c.sendBye(s)
 	}

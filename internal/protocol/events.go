@@ -179,17 +179,24 @@ func ValidateEvent(ev Event) error {
 
 func validateFailed(f Failed) error {
 	switch f.Reason {
-	case ReasonUnreachable:
-		if f.Sent {
-			return frameErr("failed unreachable with sent true")
-		}
+	case ReasonUnreachable, ReasonRejected, ReasonUnauthorized, ReasonNoAnswerFromCarrier,
+		ReasonSRTPNotAgreed, ReasonMediaNotAgreed, ReasonConnectionLost:
+	default:
+		return frameErr("failed's reason is not one the contract names")
+	}
+	// unreachable is sent false, and only it is.
+	if (f.Reason == ReasonUnreachable) == f.Sent {
+		return frameErr("failed's sent does not fit its reason")
+	}
+	switch f.Reason {
 	case ReasonRejected:
 		if f.Status == nil {
 			return frameErr("failed rejected with no status")
 		}
-	case ReasonUnauthorized, ReasonNoAnswerFromCarrier, ReasonSRTPNotAgreed, ReasonConnectionLost:
-	default:
-		return frameErr("failed's reason is not one the contract names")
+	case ReasonUnreachable, ReasonSRTPNotAgreed, ReasonMediaNotAgreed:
+		if f.Status != nil {
+			return frameErr("failed %s with a status", f.Reason)
+		}
 	}
 	if f.Status != nil && (*f.Status < 300 || *f.Status > 699) {
 		return frameErr("failed's status is not 300 to 699")

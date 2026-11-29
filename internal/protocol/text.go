@@ -34,14 +34,20 @@ func clip(s string, max int) string {
 
 // Redactor removes a call's secrets from text the helper sends: the
 // password and username, and the called and calling numbers in the forms a
-// carrier may write them.
+// carrier may write them. A credential is removed whatever its length, so a
+// very short one also removes the same letters in other words.
 type Redactor struct{ secrets []string }
 
-// NewRedactor redacts the given dial's credentials and numbers.
-func NewRedactor(d Dial) *Redactor {
+// NewRedactor redacts the given dial's credentials and numbers, and any
+// other forms of them the caller names (such as the username as a SIP
+// address escapes it).
+func NewRedactor(d Dial, forms ...string) *Redactor {
 	r := &Redactor{}
 	r.add(d.Password)
 	r.add(d.Username)
+	for _, f := range forms {
+		r.add(f)
+	}
 	for _, number := range []string{d.Destination, d.CallerNumber} {
 		r.add(number)
 		digits := strings.TrimPrefix(number, "+")
@@ -56,7 +62,7 @@ func NewRedactor(d Dial) *Redactor {
 }
 
 func (r *Redactor) add(secret string) {
-	if len(secret) >= 3 {
+	if secret != "" {
 		r.secrets = append(r.secrets, secret)
 	}
 }

@@ -17,13 +17,13 @@ const goodAnswer = "v=0\r\no=- 1 1 IN IP4 192.0.2.10\r\ns=-\r\nc=IN IP4 192.0.2.
 	"a=ptime:20\r\na=sendrecv\r\na=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n"
 
 func TestCheckAnswerAcceptsSDESPCMUAndReadsTheEventPayloadType(t *testing.T) {
-	info, problem := checkAnswer([]byte(goodAnswer))
-	if problem != "" || info.eventPT != 96 || info.direction != "sendrecv" {
-		t.Fatalf("%+v %q", info, problem)
+	info, refused := checkAnswer([]byte(goodAnswer))
+	if refused != nil || info.eventPT != 96 || info.direction != "sendrecv" {
+		t.Fatalf("%+v %+v", info, refused)
 	}
 	noEvent := strings.Replace(strings.Replace(goodAnswer, " 0 96", " 0", 1), "a=rtpmap:96 telephone-event/8000\r\n", "", 1)
-	if info, problem := checkAnswer([]byte(noEvent)); problem != "" || info.eventPT != -1 {
-		t.Fatalf("no event: %+v %q", info, problem)
+	if info, refused := checkAnswer([]byte(noEvent)); refused != nil || info.eventPT != -1 {
+		t.Fatalf("no event: %+v %+v", info, refused)
 	}
 	// A telephone-event rtpmap for a format the m= line does not list is not used.
 	unlisted := strings.Replace(goodAnswer, " 0 96", " 0", 1)
@@ -32,57 +32,72 @@ func TestCheckAnswerAcceptsSDESPCMUAndReadsTheEventPayloadType(t *testing.T) {
 	}
 }
 
+// The encryption is srtp_not_agreed; anything else the helper cannot carry
+// is media_not_agreed.
 func TestCheckAnswerRefusesWhatIsNotEncryptedPCMU(t *testing.T) {
-	cases := map[string]string{
-		"empty":           "",
-		"plain rtp":       strings.Replace(goodAnswer, "RTP/SAVP", "RTP/AVP", 1),
-		"dtls":            strings.Replace(goodAnswer, "RTP/SAVP", "UDP/TLS/RTP/SAVP", 1),
-		"no pcmu":         strings.Replace(goodAnswer, "RTP/SAVP 0 96", "RTP/SAVP 8 96", 1),
-		"refused stream":  strings.Replace(goodAnswer, "m=audio 30000", "m=audio 0", 1),
-		"no crypto":       strings.Replace(goodAnswer, "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n", "", 1),
-		"other suite":     strings.Replace(goodAnswer, "AES_CM_128_HMAC_SHA1_80", "AES_CM_128_HMAC_SHA1_32", 1),
-		"no connection":   strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10\r\n", "", 1),
-		"short c line":    strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10", "c=IN", 1),
-		"ipv6":            strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10", "c=IN IP6 2001:db8::1", 1),
-		"hold address":    strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10", "c=IN IP4 0.0.0.0", 1),
-		"two streams":     goodAnswer + "m=audio 30002 RTP/SAVP 0\r\n",
-		"video only":      strings.Replace(goodAnswer, "m=audio", "m=video", 1),
-		"short m line":    strings.Replace(goodAnswer, "m=audio 30000 RTP/SAVP 0 96", "m=audio 30000", 1),
-		"port not a port": strings.Replace(goodAnswer, "m=audio 30000", "m=audio x", 1),
+	const srtp, media = "srtp_not_agreed", "media_not_agreed"
+	cases := map[string][2]string{
+		"empty":           {"", media},
+		"plain rtp":       {strings.Replace(goodAnswer, "RTP/SAVP", "RTP/AVP", 1), srtp},
+		"dtls":            {strings.Replace(goodAnswer, "RTP/SAVP", "UDP/TLS/RTP/SAVP", 1), srtp},
+		"not rtp":         {strings.Replace(goodAnswer, "RTP/SAVP", "udptl", 1), media},
+		"no pcmu":         {strings.Replace(goodAnswer, "RTP/SAVP 0 96", "RTP/SAVP 8 96", 1), media},
+		"refused stream":  {strings.Replace(goodAnswer, "m=audio 30000", "m=audio 0", 1), media},
+		"no crypto":       {strings.Replace(goodAnswer, "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n", "", 1), srtp},
+		"other suite":     {strings.Replace(goodAnswer, "AES_CM_128_HMAC_SHA1_80", "AES_CM_128_HMAC_SHA1_32", 1), srtp},
+		"no connection":   {strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10\r\n", "", 1), media},
+		"short c line":    {strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10", "c=IN", 1), media},
+		"ipv6":            {strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10", "c=IN IP6 2001:db8::1", 1), media},
+		"hold address":    {strings.Replace(goodAnswer, "c=IN IP4 192.0.2.10", "c=IN IP4 0.0.0.0", 1), media},
+		"two streams":     {goodAnswer + "m=audio 30002 RTP/SAVP 0\r\n", media},
+		"video only":      {strings.Replace(goodAnswer, "m=audio", "m=video", 1), media},
+		"short m line":    {strings.Replace(goodAnswer, "m=audio 30000 RTP/SAVP 0 96", "m=audio 30000", 1), media},
+		"port not a port": {strings.Replace(goodAnswer, "m=audio 30000", "m=audio x", 1), media},
 	}
-	for name, sdp := range cases {
-		if _, problem := checkAnswer([]byte(sdp)); problem == "" {
-			t.Errorf("%s: accepted", name)
+	for name, c := range cases {
+		_, refused := checkAnswer([]byte(c[0]))
+		if refused == nil || refused.reason != c[1] || refused.detail == "" {
+			t.Errorf("%s: %+v, want %s", name, refused, c[1])
 		}
+	}
+	if _, refused := checkAnswer([]byte(strings.Replace(goodAnswer, "RTP/SAVP 0 96", "RTP/SAVP 8 96", 1))); refused.detail != "the carrier's answer offers no PCMU audio" {
+		t.Fatalf("detail %q", refused.detail)
+	}
+	// The encryption comes before PCMU: a bad key with no PCMU is the key's.
+	mkiNoPCMU := strings.Replace(strings.Replace(goodAnswer, "CnVubGVz", "CnVubGVz|1:4", 1), "RTP/SAVP 0 96", "RTP/SAVP 8 96", 1)
+	if _, refused := checkAnswer([]byte(mkiNoPCMU)); refused == nil || refused.reason != "srtp_not_agreed" {
+		t.Fatalf("an MKI with no PCMU: %+v", refused)
 	}
 }
 
 func TestCryptoForLibrary(t *testing.T) {
 	lifetime := strings.Replace(goodAnswer, "inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz", "inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz|2^31", 1)
-	out, problem := cryptoForLibrary([]byte(lifetime))
-	if problem != "" || !strings.Contains(string(out), "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n") || strings.Contains(string(out), "2^31") {
-		t.Fatalf("%q %q", out, problem)
+	out, refused := cryptoForLibrary([]byte(lifetime))
+	if refused != nil || !strings.Contains(string(out), "a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz\r\n") || strings.Contains(string(out), "2^31") {
+		t.Fatalf("%q %+v", out, refused)
 	}
 	extra := strings.Replace(goodAnswer, "a=crypto:1", "a=crypto:2 AEAD_AES_256_GCM inline:AAAA\r\na=crypto:1", 1)
-	if out, problem := cryptoForLibrary([]byte(extra)); problem != "" || strings.Contains(string(out), "AEAD") {
-		t.Fatalf("another suite kept: %q %q", out, problem)
+	if out, refused := cryptoForLibrary([]byte(extra)); refused != nil || strings.Contains(string(out), "AEAD") {
+		t.Fatalf("another suite kept: %q %+v", out, refused)
 	}
-	refused := map[string]string{
+	bad := map[string]string{
 		"mki":            strings.Replace(goodAnswer, "CnVubGVz", "CnVubGVz|2^31|1:4", 1),
 		"bad param":      strings.Replace(goodAnswer, "CnVubGVz", "CnVubGVz|x", 1),
 		"kdr":            strings.Replace(goodAnswer, "CnVubGVz", "CnVubGVz KDR=24", 1),
 		"unencrypted":    strings.Replace(goodAnswer, "CnVubGVz", "CnVubGVz UNENCRYPTED_SRTP", 1),
 		"other tag":      strings.Replace(goodAnswer, "a=crypto:1", "a=crypto:7", 1),
 		"not inline key": strings.Replace(goodAnswer, "inline:", "uri:", 1),
+		"short key":      strings.Replace(goodAnswer, "WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz", "AAAA", 1),
+		"key not base64": strings.Replace(goodAnswer, "WVNfX19zZW1jdGwgKCkgewkyMjA7fQp9CnVubGVz", "!!!!", 1),
 	}
-	for name, sdp := range refused {
-		if _, problem := cryptoForLibrary([]byte(sdp)); problem == "" {
-			t.Errorf("%s: accepted", name)
+	for name, sdp := range bad {
+		if _, r := cryptoForLibrary([]byte(sdp)); r == nil || r.reason != "srtp_not_agreed" {
+			t.Errorf("%s: %+v", name, r)
 		}
 	}
 	srtcp := strings.Replace(goodAnswer, "CnVubGVz", "CnVubGVz UNENCRYPTED_SRTCP", 1)
-	if _, problem := cryptoForLibrary([]byte(srtcp)); problem != "" {
-		t.Fatalf("an SRTCP-only parameter refused: %s", problem)
+	if _, r := cryptoForLibrary([]byte(srtcp)); r != nil {
+		t.Fatalf("an SRTCP-only parameter refused: %+v", r)
 	}
 }
 
@@ -241,5 +256,46 @@ func TestTelephoneEventPayloadTypes(t *testing.T) {
 		if (want < 0 && ok) || (want >= 0 && (!ok || pt != want)) {
 			t.Errorf("%q: %d %v", attr, pt, ok)
 		}
+	}
+}
+
+// Any username the credentials rule allows: escaped in the Contact, quoted
+// SIP's way in the header, and the digest computed on it as it is.
+func TestUnusualUsernamesAreEscapedAndQuoted(t *testing.T) {
+	username := "an \"odd\" user\\name\t@sip;x?y/z%é\x01"
+	if got := escapeUser(username); got != "an%20%22odd%22%20user%5Cname%09%40sip%3Bx%3Fy%2Fz%25%C3%A9%01" {
+		t.Fatalf("escaped %q", got)
+	}
+	if got := escapeUser("owner-connection_1.(a)!~*'&=+$,"); got != "owner-connection_1.(a)!~*'&=+$," {
+		t.Fatalf("plain name escaped: %q", got)
+	}
+	if got := quoteString("a\"b\\c\td\x01é"); got != "\"a\\\"b\\\\c\\\td\\\x01é\"" {
+		t.Fatalf("quoted %q", got)
+	}
+	l := newLeg("sip.example.net", 5061, "+12125550100", "+14155550100", username, netip.MustParseAddrPort("192.0.2.20:50123"))
+	inv, _ := l.invite([]byte("v=0\r\n"), nil)
+	if !strings.Contains(inv.String(), "Contact: <sip:"+escapeUser(username)+"@192.0.2.20:50123;transport=tls>\r\n") {
+		t.Fatalf("contact:\n%s", inv.String())
+	}
+	res := parseResponse(t, "SIP/2.0 407 Proxy Authentication Required\r\nVia: SIP/2.0/TLS x;branch=z9hG4bKx\r\nFrom: <sip:a@b>;tag=1\r\nTo: <sip:c@d>;tag=2\r\nCall-ID: x\r\nCSeq: 1 INVITE\r\n"+
+		"Proxy-Authenticate: Digest realm=\"sip.example.net\", nonce=\"abc123\", opaque=\"o\\\"q\", algorithm=MD5, qop=\"auth\"\r\nContent-Length: 0\r\n\r\n")
+	password := strings.Repeat("p\"\\é ", 800)
+	h, err := credentials(inv, res, username, password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := digest.ParseCredentials(h.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := func(s string) string { b := md5.Sum([]byte(s)); return hex.EncodeToString(b[:]) }
+	ha1 := sum(username + ":sip.example.net:" + password)
+	ha2 := sum("INVITE:sip:+12125550100@sip.example.net")
+	want := sum(fmt.Sprintf("%s:abc123:%08x:%s:auth:%s", ha1, cred.Nc, cred.Cnonce, ha2))
+	if cred.Username != username || cred.Opaque != "o\"q" || cred.Response != want {
+		t.Fatalf("read back %+v", cred)
+	}
+	if strings.ContainsAny(h.Value(), "\r\n") {
+		t.Fatal("a line break in the header")
 	}
 }

@@ -284,8 +284,9 @@ func TestRunWritesHelloFirst(t *testing.T) {
 	if r := waitResult(t, res); r.code != 0 {
 		t.Fatalf("code %d", r.code)
 	}
+	// End of stdin before dial: hello and nothing else.
 	hello := string(protocol.EncodeEvent(protocol.Hello{ProtocolVersion: protocol.Version, HelperVersion: version.Helper}))
-	if !strings.HasPrefix(out.text(), hello) {
+	if out.text() != hello {
 		t.Fatalf("out %q", out.text())
 	}
 }

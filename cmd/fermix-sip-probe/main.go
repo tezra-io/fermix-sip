@@ -29,7 +29,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/term"
@@ -130,11 +129,12 @@ func readSecret(tty *os.File, prompt string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := strings.TrimSpace(string(b))
-	if s == "" {
+	// Taken as typed: a space is as much a part of a credential as any
+	// other character.
+	if len(b) == 0 {
 		return "", errors.New("nothing entered")
 	}
-	return s, nil
+	return string(b), nil
 }
 
 func run() error {

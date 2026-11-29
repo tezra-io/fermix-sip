@@ -187,11 +187,11 @@ func validateDial(d Dial) error {
 	if !IsE164(d.CallerNumber) {
 		return frameErr("dial's caller_number is not an E.164 number")
 	}
-	if !IsUsername(d.Username) {
-		return frameErr("dial's username is not 1 to 128 characters a SIP user part carries unescaped")
+	if !IsCredential(d.Username, MaxUsername) {
+		return frameErr("dial's username is not 1 to 256 bytes without CR, LF or NUL")
 	}
-	if len(d.Password) == 0 || len(d.Password) > MaxPassword {
-		return frameErr("dial's password is not 1 to 1024 bytes")
+	if !IsCredential(d.Password, MaxPassword) {
+		return frameErr("dial's password is not 1 to 4096 bytes without CR, LF or NUL")
 	}
 	if d.MaxCallMs < 1 || d.MaxCallMs > MaxCallMs {
 		return frameErr("dial's max_call_ms is not 1 to 7200000")

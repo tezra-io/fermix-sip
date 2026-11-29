@@ -82,6 +82,9 @@ type Machine struct {
 
 	maxCall  time.Duration
 	redactor *protocol.Redactor
+	// keys holds the ids of keys handed to the call with no key_sent or
+	// key_failed yet, oldest first. Each gets one before the final event.
+	keys []string
 }
 
 // New is a session before hello.
@@ -175,6 +178,7 @@ func (m *Machine) Op(op protocol.Op) []Output {
 		if m.ending || m.callDone {
 			return m.emit(protocol.KeyFailed{ID: op.ID, Reason: protocol.KeyCallEnded})
 		}
+		m.keys = append(m.keys, op.ID)
 		return []Output{SendKey{ID: op.ID, Key: op.Key[0]}}
 	case protocol.Clear:
 		if m.ending || m.callDone {
@@ -220,14 +224,14 @@ func (m *Machine) InternalFault(message string) []Output {
 	return m.fail(protocol.CodeInternal, message)
 }
 
-// EndOfInput handles end of stdin, or a signal to stop: a hangup.
+// EndOfInput handles end of stdin, or a signal to stop: a hangup. Before
+// dial no call was asked for: the helper exits 0 with no event.
 func (m *Machine) EndOfInput() []Output {
 	if m.exited || m.fatal {
 		return nil
 	}
 	if !m.dialed {
-		out := m.emit(protocol.Failed{Sent: false, Reason: protocol.ReasonUnreachable, Detail: "stdin ended before dial"})
-		return append(out, m.exit(0)...)
+		return m.exit(0)
 	}
 	return m.hangup(call.ByLocal)
 }
@@ -277,8 +281,10 @@ func (m *Machine) Call(ev call.Event) []Output {
 	case call.Heard:
 		return m.emit(protocol.Heard{PCMU: append([]byte(nil), ev.Frame[:]...)})
 	case call.KeySent:
+		m.settleKey(ev.ID)
 		return m.emit(protocol.KeySent{ID: ev.ID})
 	case call.KeyFailed:
+		m.settleKey(ev.ID)
 		return m.emit(protocol.KeyFailed{ID: ev.ID, Reason: ev.Reason})
 	case call.NoMedia:
 		return m.emit(protocol.NoMedia{})
@@ -296,11 +302,30 @@ func (m *Machine) Call(ev call.Event) []Output {
 	return nil
 }
 
+// settleKey forgets the oldest outstanding key with id.
+func (m *Machine) settleKey(id string) {
+	for i, k := range m.keys {
+		if k == id {
+			m.keys = append(m.keys[:i], m.keys[i+1:]...)
+			return
+		}
+	}
+}
+
+// final sends the call's last event, after a key_failed call_ended for
+// every key the call ended before reporting (one that reached media
+// already stopped, say), and exits.
 func (m *Machine) final(ev protocol.Event) []Output {
 	if m.fatal || m.silent {
 		return m.exit(1)
 	}
-	return append(m.emit(ev), m.exit(0)...)
+	var out []Output
+	for _, id := range m.keys {
+		out = append(out, m.emit(protocol.KeyFailed{ID: id, Reason: protocol.KeyCallEnded})...)
+	}
+	m.keys = nil
+	out = append(out, m.emit(ev)...)
+	return append(out, m.exit(0)...)
 }
 
 func failedEvent(f call.Failed) protocol.Failed {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,9 +53,41 @@ func TestHelloFirst(t *testing.T) {
 		t.Fatalf("first line %q", first)
 	}
 	h.closeStdin()
-	f := failed(t, h.final(setupBound))
-	if f.Sent || f.Reason != "unreachable" {
-		t.Fatalf("failed %+v", f)
+	expectQuietExit(t, h)
+}
+
+// expectQuietExit waits for exit 0 with nothing written after hello: what
+// end of stdin, or a signal, does before dial.
+func expectQuietExit(t *testing.T, h *helper) {
+	t.Helper()
+	if code := h.wait(setupBound); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.lines) != 1 {
+		t.Fatalf("events after hello: %q", h.lines[1:])
+	}
+}
+
+func TestSignalBeforeDialExitsWithNoEvent(t *testing.T) {
+	t.Parallel()
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP} {
+		h := spawn(t)
+		if err := h.cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		expectQuietExit(t, h)
+	}
+}
+
+// hangup before dial is a bad request.
+func TestHangupBeforeDialIsABadRequest(t *testing.T) {
+	t.Parallel()
+	h := spawn(t)
+	h.send(protocol.Hangup{})
+	if e := expectFatal(t, h, "bad_request"); e.Message != "hangup before dial" {
+		t.Fatalf("error %+v", e)
 	}
 }
 
@@ -159,11 +192,21 @@ func TestBadFrameDuringACallSendsBye(t *testing.T) {
 func TestInvalidDialIsABadRequest(t *testing.T) {
 	t.Parallel()
 	c := startCarrier(t, standin.Script{})
-	d := dialFor(c)
-	d.Destination = "2125550100"
-	h := spawn(t)
-	h.send(d)
-	expectFatal(t, h, "bad_request")
+	for name, change := range map[string]func(d *protocol.Dial) string{
+		"destination not E.164": func(d *protocol.Dial) string { d.Destination = "2125550100"; return d.Destination },
+		"username too long":     func(d *protocol.Dial) string { d.Username = strings.Repeat("u", 257); return d.Username },
+		"username with a CR":    func(d *protocol.Dial) string { d.Username = "invented\ruser"; return "invented" },
+		"password with a NUL":   func(d *protocol.Dial) string { d.Password = "invented\x00secret"; return "invented" },
+		"password too long":     func(d *protocol.Dial) string { d.Password = strings.Repeat("p", 4097); return d.Password },
+	} {
+		d := dialFor(c)
+		value := change(&d)
+		h := spawn(t)
+		h.send(d)
+		if e := expectFatal(t, h, "bad_request"); strings.Contains(e.Message, value) {
+			t.Fatalf("%s: the error quotes the value: %q", name, e.Message)
+		}
+	}
 	if len(c.Snapshot().Invites) != 0 || c.Snapshot().Connections != 0 {
 		t.Fatal("dialed a refused dial")
 	}

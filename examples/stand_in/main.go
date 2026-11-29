@@ -77,6 +77,7 @@ func run() error {
 	flag.BoolVar(&s.NoTelephoneEvent, "no-telephone-event", false, "answer without telephone-event")
 	flag.IntVar(&s.EventPT, "event-pt", 0, "answer telephone-event on this payload type")
 	flag.BoolVar(&s.PlainRTP, "plain-rtp", false, "answer unencrypted RTP/AVP")
+	flag.BoolVar(&s.NoPCMU, "no-pcmu", false, "answer PCMA only, with no PCMU")
 	flag.DurationVar(&s.HangupAfter, "hangup-after", 0, "send BYE this long after answering")
 	flag.DurationVar(&s.DropAfter, "drop-after", 0, "drop the connection this long after answering")
 	flag.Parse()

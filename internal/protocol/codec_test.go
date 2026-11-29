@@ -111,11 +111,14 @@ func TestDialValidation(t *testing.T) {
 		"destination zero":    mutate(func(d *Dial) { d.Destination = "+0212555" }),
 		"caller letters":      mutate(func(d *Dial) { d.CallerNumber = "+1415ABC0100" }),
 		"username empty":      mutate(func(d *Dial) { d.Username = "" }),
-		"username at":         mutate(func(d *Dial) { d.Username = "a@b" }),
-		"username space":      mutate(func(d *Dial) { d.Username = "a b" }),
-		"username long":       mutate(func(d *Dial) { d.Username = strings.Repeat("a", 129) }),
+		"username long":       mutate(func(d *Dial) { d.Username = strings.Repeat("a", MaxUsername+1) }),
+		"username CR":         mutate(func(d *Dial) { d.Username = "a\rb" }),
+		"username LF":         mutate(func(d *Dial) { d.Username = "a\nb" }),
+		"username NUL":        mutate(func(d *Dial) { d.Username = "a\x00b" }),
 		"password empty":      mutate(func(d *Dial) { d.Password = "" }),
-		"password long":       mutate(func(d *Dial) { d.Password = strings.Repeat("p", 1025) }),
+		"password long":       mutate(func(d *Dial) { d.Password = strings.Repeat("p", MaxPassword+1) }),
+		"password LF":         mutate(func(d *Dial) { d.Password = "pass\nword" }),
+		"password NUL":        mutate(func(d *Dial) { d.Password = "\x00" }),
 		"max_call_ms zero":    mutate(func(d *Dial) { d.MaxCallMs = 0 }),
 		"max_call_ms high":    mutate(func(d *Dial) { d.MaxCallMs = MaxCallMs + 1 }),
 	}
@@ -130,6 +133,11 @@ func TestDialValidation(t *testing.T) {
 		"max_call_ms max": mutate(func(d *Dial) { d.MaxCallMs = MaxCallMs }),
 		"max_call_ms one": mutate(func(d *Dial) { d.MaxCallMs = 1 }),
 		"stun":            mutate(func(d *Dial) { d.Stun = &Endpoint{Host: "stun.example.net", Port: 3478} }),
+		// Every username and password the credentials rule allows.
+		"username odd":     mutate(func(d *Dial) { d.Username = "an \"odd\" user\\name\t@sip;x?y/z%é\x01" }),
+		"username longest": mutate(func(d *Dial) { d.Username = strings.Repeat("é", MaxUsername/2) }),
+		"username one":     mutate(func(d *Dial) { d.Username = "u" }),
+		"password longest": mutate(func(d *Dial) { d.Password = strings.Repeat("\"\\ \t", MaxPassword/4) }),
 	}
 	for name, d := range good {
 		if err := Validate(d); err != nil {
@@ -211,6 +219,11 @@ func TestEventValidation(t *testing.T) {
 		Failed{Sent: true, Status: status(200), Reason: ReasonRejected},
 		Failed{Sent: true, Reason: ReasonRejected},
 		Failed{Sent: true, Reason: ReasonUnreachable},
+		Failed{Sent: false, Status: status(503), Reason: ReasonUnreachable},
+		Failed{Sent: false, Status: status(403), Reason: ReasonRejected},
+		Failed{Sent: false, Reason: ReasonConnectionLost},
+		Failed{Sent: true, Status: status(488), Reason: ReasonSRTPNotAgreed},
+		Failed{Sent: true, Status: status(488), Reason: ReasonMediaNotAgreed},
 		Failed{Reason: "nope"},
 		Failed{Reason: ReasonConnectionLost, Sent: true, Detail: strings.Repeat("d", 513)},
 		Ended{By: ByRemote},
@@ -222,6 +235,18 @@ func TestEventValidation(t *testing.T) {
 	for _, ev := range bad {
 		if ValidateEvent(ev) == nil {
 			t.Errorf("validated %#v", ev)
+		}
+	}
+	good := []Event{
+		Failed{Sent: true, Reason: ReasonMediaNotAgreed, Detail: "the carrier's answer offers no PCMU audio"},
+		Failed{Sent: true, Reason: ReasonSRTPNotAgreed},
+		Failed{Sent: true, Status: status(407), Reason: ReasonUnauthorized},
+		Failed{Sent: false, Reason: ReasonUnreachable, Detail: ""},
+		Error{Code: CodeInternal},
+	}
+	for _, ev := range good {
+		if err := ValidateEvent(ev); err != nil {
+			t.Errorf("%#v: %v", ev, err)
 		}
 	}
 }
@@ -245,5 +270,10 @@ func TestTextAndRedaction(t *testing.T) {
 	var none *Redactor
 	if none.Redact("x") != "x" {
 		t.Fatal("nil redactor changed text")
+	}
+	// A short username, and another form of it, are removed too.
+	r = NewRedactor(Dial{Destination: "+12125550100", CallerNumber: "+14155550100", Username: "a b", Password: "pw"}, "a%20b")
+	if out := r.Redact("403 for a b (sip:a%20b@x) pw"); strings.Contains(out, "a b") || strings.Contains(out, "a%20b") || strings.Contains(out, "pw") {
+		t.Fatalf("leaked: %q", out)
 	}
 }

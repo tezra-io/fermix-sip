@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,10 +57,12 @@ type Script struct {
 	// IgnoreCancel never answers a CANCEL.
 	IgnoreCancel bool
 
-	// The answer's SDP: PlainRTP answers unencrypted RTP/AVP;
-	// NoTelephoneEvent leaves telephone-event out; EventPT names its
-	// payload type (the offer's when 0); KeyLifetime adds |2^31 to the key.
+	// The answer's SDP: PlainRTP answers unencrypted RTP/AVP; NoPCMU
+	// answers PCMA only; NoTelephoneEvent leaves telephone-event out;
+	// EventPT names its payload type (the offer's when 0); KeyLifetime adds
+	// |2^31 to the key.
 	PlainRTP         bool
+	NoPCMU           bool
 	NoTelephoneEvent bool
 	EventPT          int
 	KeyLifetime      bool
@@ -297,7 +300,7 @@ func (l *callLeg) onInvite(req *sip.Request) {
 		inv.ToUser = t.Address.User
 	}
 	if c := req.Contact(); c != nil {
-		inv.ContactUser = c.Address.User
+		inv.ContactUser = unescapeUser(c.Address.User)
 	}
 	if id := req.CallID(); id != nil {
 		inv.CallID = id.Value()
@@ -331,6 +334,22 @@ func (l *callLeg) onInvite(req *sip.Request) {
 	l.toTag = "standin" + randomTag()
 	l.mu.Unlock()
 	go l.callFlow(req)
+}
+
+// unescapeUser reads a SIP URI's user part: %HH is that byte.
+func unescapeUser(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func randomTag() string {

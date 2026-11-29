@@ -9,16 +9,18 @@ import (
 )
 
 var (
-	e164Pattern     = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
-	hostLabel       = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-	usernamePattern = regexp.MustCompile(`^[A-Za-z0-9\-_.!~*'()&=+$,]{1,128}$`)
+	e164Pattern = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
+	hostLabel   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 )
 
 // Keys are the keypad keys a key op may name.
 const Keys = "0123456789*#ABCD"
 
-// MaxPassword bounds the password, in bytes.
-const MaxPassword = 1024
+// MaxUsername and MaxPassword bound the credentials, in bytes.
+const (
+	MaxUsername = 256
+	MaxPassword = 4096
+)
 
 // MaxKeyID bounds a key op's id, in bytes.
 const MaxKeyID = 64
@@ -50,9 +52,12 @@ func IsHost(s string) bool {
 	return strings.Trim(name, "0123456789.") != ""
 }
 
-// IsUsername reports whether s can name the connection in a SIP URI's user
-// part without escaping.
-func IsUsername(s string) bool { return usernamePattern.MatchString(s) }
+// IsCredential reports whether s is 1 to max bytes with no CR, LF or NUL:
+// the rule the daemon's settings save a username and password under, so
+// every value it accepts is accepted here.
+func IsCredential(s string, max int) bool {
+	return len(s) >= 1 && len(s) <= max && !strings.ContainsAny(s, "\r\n\x00")
+}
 
 // IsKey reports whether s is exactly one keypad key.
 func IsKey(s string) bool { return len(s) == 1 && strings.Contains(Keys, s) }

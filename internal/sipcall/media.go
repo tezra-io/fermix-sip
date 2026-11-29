@@ -247,9 +247,9 @@ func (p *mediaPath) close() []call.Event {
 
 // checkOffer holds the library's offer to what this helper sends.
 func checkOffer(offer []byte) string {
-	info, problem := checkAnswer(offer)
-	if problem != "" {
-		return problem
+	info, refused := checkAnswer(offer)
+	if refused != nil {
+		return refused.detail
 	}
 	if info.eventPT != int(media.CodecTelephoneEvent8000.PayloadType) {
 		return "no telephone-event"
