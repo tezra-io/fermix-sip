@@ -39,9 +39,10 @@ and sipgo v1.7.4. No call has been placed on a real carrier with it yet.
   transaction's 32 s with no provisional answer; `connection_lost`;
   `srtp_not_agreed` (the encryption) and `media_not_agreed` (no PCMU, no IPv4
   address, no usable audio stream), each after the answer is acknowledged and
-  ended; `unreachable` when nothing left. The username, as it is and as the
-  Contact escapes it, and both numbers are replaced wherever the carrier
-  quotes them.
+  ended; `unreachable` when nothing left. The username, the password and both
+  numbers are replaced wherever the carrier quotes them, in any spelling:
+  each byte as it is, percent-encoded in either case, as a SIP quoted-pair,
+  or a space as `+`. One redactor does it for every detail, log and error.
 - SDES-SRTP audio: PCMU, ptime 20, RTP/SAVP with exactly
   `AES_CM_128_HMAC_SHA1_80`. The helper is the call's clock: from `answered`
   one `audio` event and one RTP packet every 20 ms, scheduled by absolute

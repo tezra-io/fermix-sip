@@ -65,7 +65,43 @@ and ended with `BYE` at once, with no event.
 *Proposed wording:* "A session refresh (re-INVITE or UPDATE) is answered with
 the helper's own SDP and logged once; the media does not change."
 
-## 5. Smaller choices the contract leaves open
+## 5. What "replaced wherever the carrier quotes them" covers
+
+The contract says the username and both numbers are replaced wherever the
+carrier quotes them, and that the password never appears. One redactor
+(`protocol.Redactor`) does it, and every `detail`, `log` and `error` text
+passes through it in the session; the SIP layer has none of its own.
+
+- **By meaning, not by spelling.** The values are the password, the username,
+  each number with and without its `+`, and each number's last ten digits.
+  A value is found wherever a text spells it with each of its bytes, chosen
+  independently, as it is, as `%XX` in either case (so lowercase or uppercase
+  hex, a byte escaped that needs none or left bare that SIP would escape), as
+  a SIP quoted-pair (a backslash before it), or, for a space, as `+`. Control
+  characters count as spaces, as the helper's texts carry them. A malformed
+  escape (`%`, `%4`, `%ZZ`) is only text. The redaction is done before the
+  512-byte cut, so a value straddling it goes whole.
+- **Whatever its length.** A credential of one or two bytes is replaced
+  wherever it is spelled too, inside other words included, so such a
+  credential garbles the details it touches. This is deliberate: the rule is
+  absolute, a word boundary is exactly where an escape blurs (`%20` before a
+  value is a boundary its `0` is not), and a carrier's credentials are long.
+- **The marker.** A span is replaced with `<redacted>`, unless a credential
+  could be spelled with the marker and the text beside it (it holds `<` or
+  `>`, or lies within `redacted`); the marker is then the first symbol from
+  U+25A0 on that no credential holds. Neither marker has a `%`, `\` or `+`,
+  so none takes part in an escape.
+- **Very long texts.** A text over 64 KiB (no SIP message is) is cut there
+  before it is read, and a value begun and not finished at the cut is
+  replaced as far as it goes. Reading is linear in the text for any ordinary
+  value; a value of one character repeated, against a text of that character,
+  costs under a second at the 64 KiB bound.
+
+*Proposed wording:* "...replaced wherever the carrier quotes them, in any
+spelling (as is, percent-encoded in either case, as SIP quoted-pairs, a space
+as `+`), whatever their length".
+
+## 6. Smaller choices the contract leaves open
 
 - **Names.** A DNS-name `host` is letters, digits and hyphens in labels of 1
   to 63 bytes, at most 253 bytes, a trailing dot allowed, not all digits. It is
@@ -77,10 +113,6 @@ the helper's own SDP and logged once; the media does not change."
   `/` included, which SIP allows unescaped but some parsers split on). In the
   digest header the username and the carrier's realm, nonce and opaque are SIP
   quoted-strings, `"`, `\` and control characters written as quoted-pairs.
-- **Redaction.** The username (as it is and as the Contact escapes it), the
-  password and both numbers are replaced whatever their length, so a username
-  of one or two letters also replaces those letters in other words of a
-  detail.
 - **Heard packets.** A PCMU packet of a whole number of 20 ms frames (320
   bytes, 480 bytes...) is heard frame by frame; any other size is dropped and
   said once in a `log`.

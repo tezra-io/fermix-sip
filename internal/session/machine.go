@@ -103,13 +103,13 @@ func (m *Machine) emit(ev protocol.Event) []Output {
 	}
 	switch e := ev.(type) {
 	case protocol.Failed:
-		e.Detail = protocol.Text(m.redactor.Redact(e.Detail))
+		e.Detail = m.redactor.Text(e.Detail)
 		ev = e
 	case protocol.Log:
-		e.Message = protocol.Text(m.redactor.Redact(e.Message))
+		e.Message = m.redactor.Text(e.Message)
 		ev = e
 	case protocol.Error:
-		e.Message = protocol.Text(m.redactor.Redact(e.Message))
+		e.Message = m.redactor.Text(e.Message)
 		ev = e
 	}
 	return []Output{Emit{Event: ev}}

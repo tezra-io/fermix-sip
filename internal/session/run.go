@@ -191,7 +191,9 @@ func (d *driver) flush() {
 // panicked reports a fault in the session's own goroutine: error internal,
 // the call hung up, exit 1 within the error's 2 s.
 func (d *driver) panicked(r any) int {
-	d.out.send(protocol.EncodeEvent(protocol.Error{Code: protocol.CodeInternal, Message: protocol.Text(fmt.Sprintf("the session failed: %v", r))}))
+	// The same redactor as every other text, so a value in the panic is not
+	// written either.
+	d.out.send(protocol.EncodeEvent(protocol.Error{Code: protocol.CodeInternal, Message: d.m.redactor.Text(fmt.Sprintf("the session failed: %v", r))}))
 	start := time.Now()
 	if d.call != nil && !d.m.callDone {
 		d.call.Hangup(call.ByLocal, ErrorBudget)

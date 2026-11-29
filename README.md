@@ -31,8 +31,9 @@ and hangs up.
 - **Not a place for secrets.** The username and password arrive in `dial`,
   for that one call, and are never written anywhere: no event, log message,
   failure detail or stderr line carries a credential, an `Authorization`
-  value, a number or audio; where the carrier quotes the username (as it is or
-  as the Contact escapes it) or a number, the helper replaces it. The
+  value, a number or audio; where the carrier quotes the username, the password
+  or a number in any spelling (as it is, percent-encoded in either case,
+  as SIP quoted-pairs, a space as `+`), one redactor replaces it. The
   libraries' own logging is sent nowhere.
 - **Not narrower than the daemon's settings.** Any username of 1 to 256 bytes
   and password of 1 to 4,096 bytes without CR, LF or NUL is carried: the
@@ -84,12 +85,12 @@ test runs it through `/usr/bin/env -i` and dials `localhost` by name.
 
 | Suite | What it pins |
 |---|---|
-| `internal/protocol` | the vendored contract byte for byte; every malformed frame (not JSON, not an object, unknown op, unknown, missing or duplicate field, wrong type, over-long and truncated lines, invalid UTF-8); every value range, the credentials rule included; the `failed` rules; errors never quote a value |
+| `internal/protocol` | the vendored contract byte for byte; every malformed frame (not JSON, not an object, unknown op, unknown, missing or duplicate field, wrong type, over-long and truncated lines, invalid UTF-8); every value range, the credentials rule included; the `failed` rules; errors never quote a value; the redactor: every secret in every spelling (either hex case, over- and under-escaped, `+` for a space, quoted-pairs, across the 512-byte cut), 6,000 random values in random spellings, and a fuzz target (`go test -fuzz=FuzzRedactor ./internal/protocol`) |
 | `internal/session` | every op in every state (out of order is `bad_request`); end of stdin before `dial` (exit 0, no event); the error path (hang up within 1.5 s, exit within 2 s); every key's one outcome before the final event; stdout failing or stalling; `max_call_ms`; a panic is `error internal` |
 | `internal/audio` | the play queue (100 frames, the oldest makes way, one log); the clock scheduled by absolute time; RFC 4733 key packets; `no_media` once after 5 s; `key_failed` for every key not sent |
 | `internal/stun` | one Binding request, retransmitted within the 3 s; strangers and other transactions ignored; malformed answers refused |
 | `internal/sipcall` | the SDP answer held to encrypted PCMU, each refusal's reason; the key-line rewrite (lifetime dropped, MKI refused); INVITE, ACK, CANCEL and BYE headers; the route set; the digest answer; an unusual username escaped and quoted |
-| `e2e` | the binary over real pipes against the stand-in, which refuses a first INVITE that does not name the connection: a call with audio both ways in order, keys on a non-default payload type, `clear`, CANCEL while ringing and while trying, an answer crossing its CANCEL, hang-up with no provisional answer (within 5 s), remote hang-up, every `failed` reason, `no_media`, `max_call_ms` ringing and answered, end of stdin ringing and answered, SIGTERM, a lost connection, an ignored BYE, a session refresh, corrupted SRTP packets, a wrong `roots_pem`, the system trust store, STUN, every credential the rule allows (a 256-byte username of quotes, spaces, `@`, `%`, control and non-ASCII characters, a 4,096-byte password), a carrier quoting the username and a number, end of stdin and signals before `dial` (exit 0, no event), `--version`, other arguments, bad frames; and that no credential or number reaches stdout or stderr |
+| `e2e` | the binary over real pipes against the stand-in, which refuses a first INVITE that does not name the connection: a call with audio both ways in order, keys on a non-default payload type, `clear`, CANCEL while ringing and while trying, an answer crossing its CANCEL, hang-up with no provisional answer (within 5 s), remote hang-up, every `failed` reason, `no_media`, `max_call_ms` ringing and answered, end of stdin ringing and answered, SIGTERM, a lost connection, an ignored BYE, a session refresh, corrupted SRTP packets, a wrong `roots_pem`, the system trust store, STUN, every credential the rule allows (a 256-byte username of quotes, spaces, `@`, `%`, control and non-ASCII characters, a 4,096-byte password), a carrier quoting the username and the numbers, in its own escaping too, end of stdin and signals before `dial` (exit 0, no event), `--version`, other arguments, bad frames; and that no credential or number reaches stdout or stderr |
 
 ### The engine's end-to-end test
 

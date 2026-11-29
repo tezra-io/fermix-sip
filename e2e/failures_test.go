@@ -3,6 +3,7 @@ package e2e
 import (
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -341,5 +342,48 @@ func TestDetailNeverCarriesTheUsernameOrANumber(t *testing.T) {
 	f := failed(t, h.final(setupBound))
 	if f.Reason != "rejected" || strings.Contains(f.Detail, "stand") || strings.Contains(f.Detail, "2125550100") || !strings.Contains(f.Detail, "No route for") {
 		t.Fatalf("detail %q", f.Detail)
+	}
+}
+
+// decodePercent reads every %XX, in either case, as its byte.
+func decodePercent(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// A carrier that quotes the username with its own escaping (lowercase hex
+// where the helper wrote uppercase, a letter escaped that the helper left
+// bare) and the numbers percent-encoded gets none of them to the daemon.
+func TestDetailRedactsTheCarriersOwnEscaping(t *testing.T) {
+	t.Parallel()
+	user := "stand-in:é"
+	reason := "Unknown connection sip:%73tand-in%3a%c3%a9@192.0.2.10 calling %2b12125550100 from %31%34%31%35%35%35%35%30%31%30%30"
+	c := startCarrier(t, standin.Script{Username: user, Refuse: 403, RefuseReason: reason})
+	d := dialFor(c)
+	d.Username = user
+	h := spawn(t)
+	h.send(d)
+	f := failed(t, h.final(setupBound))
+	if f.Reason != "rejected" || !strings.HasPrefix(f.Detail, "Unknown connection sip:") {
+		t.Fatalf("failed %+v", f)
+	}
+	plain := decodePercent(f.Detail)
+	for _, v := range []string{user, destination, caller, destination[1:], caller[1:], "stand-in"} {
+		if strings.Contains(f.Detail, v) || strings.Contains(plain, v) {
+			t.Fatalf("%q survives in %q", v, f.Detail)
+		}
+	}
+	if !strings.Contains(c.Snapshot().Invites[0].Raw, "stand-in%3A%C3%A9@") {
+		t.Fatal("the helper's own Contact is not the uppercase escaping the test assumes")
 	}
 }

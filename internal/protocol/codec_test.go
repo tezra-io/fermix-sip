@@ -261,19 +261,15 @@ func TestTextAndRedaction(t *testing.T) {
 	}
 	r := NewRedactor(Dial{Destination: "+12125550100", CallerNumber: "+14155550100", Username: "stand-in", Password: "invented-stand-in-password"})
 	in := "403 +12125550100 12125550100 (212) 2125550100 from 14155550100 user stand-in pw invented-stand-in-password"
-	out := r.Redact(in)
+	out := r.Text(in)
 	for _, leak := range []string{"2125550100", "4155550100", "stand-in", "invented"} {
 		if strings.Contains(out, leak) {
 			t.Fatalf("%q leaks %q", out, leak)
 		}
 	}
-	var none *Redactor
-	if none.Redact("x") != "x" {
-		t.Fatal("nil redactor changed text")
-	}
-	// A short username, and another form of it, are removed too.
-	r = NewRedactor(Dial{Destination: "+12125550100", CallerNumber: "+14155550100", Username: "a b", Password: "pw"}, "a%20b")
-	if out := r.Redact("403 for a b (sip:a%20b@x) pw"); strings.Contains(out, "a b") || strings.Contains(out, "a%20b") || strings.Contains(out, "pw") {
+	// A short username, and its escaped form, are removed too.
+	r = NewRedactor(Dial{Destination: "+12125550100", CallerNumber: "+14155550100", Username: "a b", Password: "pw"})
+	if out := r.Text("403 for a b (sip:a%20b@x) pw"); strings.Contains(out, "a b") || strings.Contains(out, "a%20b") || strings.Contains(out, "pw") {
 		t.Fatalf("leaked: %q", out)
 	}
 }
