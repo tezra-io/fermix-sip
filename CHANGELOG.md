@@ -10,8 +10,9 @@ The wire `protocol_version` is versioned separately from the helper; see
 ## [Unreleased]
 
 First version, to be released as 0.1.0 once the engine exports the protocol.
-Implements `protocol_version` 1 on diago v0.42.2 and sipgo v1.7.4. No call
-has been placed on a real carrier with it yet.
+Implements `protocol_version` 1, as revised (`media_not_agreed`, the
+credentials rule, no event at end of stdin before `dial`), on diago v0.42.2
+and sipgo v1.7.4. No call has been placed on a real carrier with it yet.
 
 ### Added
 
@@ -20,8 +21,13 @@ has been placed on a real carrier with it yet.
   `error` out; `dial`, `audio`, `clear`, `key`, `hangup` in. Lines are at most
   64 KiB; a longer line, a line that is not an op, an unknown op, an unknown,
   missing or duplicate field, or a field of the wrong type ends the helper
-  with `bad_request`. `--version` prints `fermix-sip 0.1.0`; any other
-  argument exits 2.
+  with `bad_request`, as does any op but `dial` first; a second `hangup` does
+  nothing. End of stdin or a termination signal before `dial` exits 0 with no
+  event. `--version` prints `fermix-sip 0.1.0`; any other argument exits 2.
+- Credentials as the daemon's settings save them: a username of 1 to 256
+  bytes and a password of 1 to 4,096 bytes, neither holding CR, LF or NUL. The
+  username is escaped in the Contact's user part and used as it is in the
+  digest, whose header the helper quotes as SIP quotes.
 - One TLS 1.2+ connection to the carrier, verified for the host `dial` names
   against the system trust store or `roots_pem`; every request and response
   of the call goes over it. One INVITE naming the connection's username in
@@ -31,7 +37,11 @@ has been placed on a real carrier with it yet.
   reason phrase and any `Reason` and `Warning` text; `unauthorized` when the
   answered challenge is challenged again; `no_answer_from_carrier` after the
   transaction's 32 s with no provisional answer; `connection_lost`;
-  `srtp_not_agreed`; `unreachable` when nothing left.
+  `srtp_not_agreed` (the encryption) and `media_not_agreed` (no PCMU, no IPv4
+  address, no usable audio stream), each after the answer is acknowledged and
+  ended; `unreachable` when nothing left. The username, as it is and as the
+  Contact escapes it, and both numbers are replaced wherever the carrier
+  quotes them.
 - SDES-SRTP audio: PCMU, ptime 20, RTP/SAVP with exactly
   `AES_CM_128_HMAC_SHA1_80`. The helper is the call's clock: from `answered`
   one `audio` event and one RTP packet every 20 ms, scheduled by absolute
