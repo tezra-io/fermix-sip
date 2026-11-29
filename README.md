@@ -81,7 +81,7 @@ test runs it through `/usr/bin/env -i` and dials `localhost` by name.
 | `internal/audio` | the play queue (100 frames, the oldest makes way, one log); the clock scheduled by absolute time; RFC 4733 key packets; `no_media` once after 5 s; `key_failed` for every key not sent |
 | `internal/stun` | one Binding request, retransmitted within the 3 s; strangers and other transactions ignored; malformed answers refused |
 | `internal/sipcall` | the SDP answer held to encrypted PCMU; the key-line rewrite (lifetime dropped, MKI refused); INVITE, ACK, CANCEL and BYE headers; the route set; the digest answer |
-| `e2e` | the binary over real pipes against the stand-in: a call with audio both ways in order, keys on a non-default payload type, `clear`, CANCEL while ringing and while trying, an answer crossing its CANCEL, hang-up with no provisional answer (within 5 s), remote hang-up, every `failed` reason, `no_media`, `max_call_ms` ringing and answered, end of stdin ringing and answered, SIGTERM, a lost connection, an ignored BYE, a session refresh, corrupted SRTP packets, a wrong `roots_pem`, the system trust store, STUN, `--version`, other arguments, bad frames; and that no credential or number reaches stdout or stderr |
+| `e2e` | the binary over real pipes against the stand-in, which refuses a first INVITE that does not name the connection: a call with audio both ways in order, keys on a non-default payload type, `clear`, CANCEL while ringing and while trying, an answer crossing its CANCEL, hang-up with no provisional answer (within 5 s), remote hang-up, every `failed` reason, `no_media`, `max_call_ms` ringing and answered, end of stdin ringing and answered, SIGTERM, a lost connection, an ignored BYE, a session refresh, corrupted SRTP packets, a wrong `roots_pem`, the system trust store, STUN, `--version`, other arguments, bad frames; and that no credential or number reaches stdout or stderr |
 
 ### The engine's end-to-end test
 
@@ -266,7 +266,7 @@ exit within known times.
 
 One code path per behaviour: there is no runtime switch, no environment
 override and no degraded mode. The tests differ from production only in the
-`roots_pem` they pass.
+server address and the `roots_pem` they pass.
 
 ## License
 
