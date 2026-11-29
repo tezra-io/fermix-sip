@@ -8,6 +8,7 @@ require (
 	github.com/icholy/digest v1.2.0
 	github.com/pion/rtp v1.10.1
 	github.com/pion/srtp/v3 v3.0.10
+	golang.org/x/term v0.40.0
 )
 
 require (
