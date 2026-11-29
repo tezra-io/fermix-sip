@@ -1,0 +1,32 @@
+# The licence of every module the release binaries compile in, one per
+# line: module path, SPDX expression, and "standard-text" when the module's
+# own licence file is the licence's template with no copyright line filled
+# in (the notices then name its repository as the holder). The generator
+# refuses a module missing here and a line for a module no longer compiled
+# in. Read each new module's licence files before adding its line.
+github.com/emiago/diago                     MPL-2.0
+github.com/emiago/dtls/v3                   MIT AND CC0-1.0
+github.com/emiago/sipgo                     BSD-2-Clause
+github.com/gobwas/httphead                  MIT
+github.com/gobwas/pool                      MIT
+github.com/gobwas/ws                        MIT
+github.com/google/uuid                      BSD-3-Clause
+github.com/icholy/digest                    MIT
+github.com/pion/dtls/v3                     MIT AND CC0-1.0
+github.com/pion/ice/v4                      MIT
+github.com/pion/logging                     MIT
+github.com/pion/mdns/v2                     MIT
+github.com/pion/randutil                    MIT
+github.com/pion/rtcp                        MIT AND CC0-1.0
+github.com/pion/rtp                         MIT                         standard-text
+github.com/pion/sdp/v3                      MIT
+github.com/pion/srtp/v3                     MIT
+github.com/pion/stun/v3                     MIT AND BSD-3-Clause AND CC0-1.0
+github.com/pion/transport/v4                MIT AND BSD-3-Clause
+github.com/pion/turn/v5                     MIT AND CC0-1.0
+github.com/wlynxg/anet                      BSD-3-Clause
+golang.org/x/crypto                         BSD-3-Clause
+golang.org/x/net                            BSD-3-Clause
+golang.org/x/sync                           BSD-3-Clause
+golang.org/x/sys                            BSD-3-Clause
+golang.org/x/time                           BSD-3-Clause
