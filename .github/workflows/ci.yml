@@ -83,8 +83,6 @@ jobs:
   # protocol/ is the daemon's export, never edited here. A pull request that
   # changes it, or the fermix commit PROTOCOL_SOURCE names, must leave it byte
   # for byte the export at that commit, which must be on a fermix branch.
-  # Until the engine exports the protocol, PROTOCOL_SOURCE says "unreleased"
-  # and there is nothing to compare with.
   protocol:
     name: protocol export
     if: github.event_name == 'pull_request'
@@ -92,8 +90,7 @@ jobs:
     timeout-minutes: 10
     env:
       BASE_REF: ${{ github.base_ref }}
-      # The engine's export of this protocol. Set it to the directory the
-      # engine exports to when it first does.
+      # The engine's export of this protocol.
       EXPORT: apps/fermix_core/priv/sip_helper
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -110,12 +107,8 @@ jobs:
             exit 0
           fi
           source="$(cat PROTOCOL_SOURCE)"
-          if [ "$source" = "unreleased" ]; then
-            echo "::warning::PROTOCOL_SOURCE says unreleased: protocol/ is not yet the engine's export, so it cannot be checked against one."
-            exit 0
-          fi
           if ! [[ "$source" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::PROTOCOL_SOURCE must hold one full fermix commit id, or unreleased, and nothing else."
+            echo "::error::PROTOCOL_SOURCE must hold one full fermix commit id and nothing else."
             exit 1
           fi
           # Only a change under protocol/ starts this job, so nothing there may

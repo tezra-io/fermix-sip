@@ -48,11 +48,9 @@ and hangs up.
 
 `protocol/` is the daemon's export of the wire contract, vendored verbatim:
 `PROTOCOL.md` plus byte-exact `fixtures/*`. **Do not edit anything under
-`protocol/`.** Fermix defines the wire; this repo implements it. The engine
-does not export it yet, so `PROTOCOL_SOURCE` holds the literal text
-`unreleased`; once the engine exports the protocol, it becomes the full id of
-the fermix commit `protocol/` was vendored from, and a release refuses
-anything else.
+`protocol/`.** Fermix defines the wire; this repo implements it.
+`PROTOCOL_SOURCE` holds the full id of the fermix commit `protocol/` was
+vendored from, and a release refuses anything else.
 
 `internal/protocol` holds the codec to those files: every fixture decodes and
 re-encodes to the same bytes, trailing newline included; every op and event
