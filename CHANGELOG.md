@@ -9,8 +9,9 @@ The wire `protocol_version` is versioned separately from the helper; see
 
 ## [Unreleased]
 
-First version, to be released as 0.1.0. `protocol/` is the engine's export at
-fermix `539b82604`.
+## [0.1.0] - 2026-11-30
+
+First version. `protocol/` is the engine's export at fermix `539b82604`.
 Implements `protocol_version` 1 at the contract's third revision
 (`media_not_agreed`, the credentials rule, no event at end of stdin before
 `dial`, `trying`'s `call_id` as printable ASCII with no space), on diago
